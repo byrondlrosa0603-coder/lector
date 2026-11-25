@@ -74,8 +74,32 @@ El APK incluye el código de la aplicación y usa la firma de prueba que trae la
 4. Conecta el ESP32 por USB, selecciona su placa y puerto en Arduino IDE y pulsa **Verificar** para compilar. Después pulsa **Subir**. Abre el **Monitor serie** a `115200` baudios y copia la dirección que aparece junto a `IP del lector`.
 5. Abre la web desde una computadora conectada a la misma red Wi-Fi que el lector. Inicia sesión con una cuenta administrativa, entra en **Editar → Huellas**, pega la IP y pulsa **Conectar lector**. Selecciona un empleado y pulsa **Solicitar captura** para probar el registro.
 
+## Habilitar el modo B de asistencia
+
+1. En el proyecto que ya contiene las huellas y las tablas del esquema escolar V3, aplica [registro-asistencia.sql](supabase/registro-asistencia.sql). El script conserva las marcaciones previas.
+2. Despliega [registrar-asistencia](supabase/functions/registrar-asistencia/index.ts) con `supabase functions deploy registrar-asistencia --no-verify-jwt` en el proyecto vinculado. La función autentica al ESP32 con el identificador y la clave del lector registrado. Para otra sede, configura el secreto `ASISTENCIA_ZONA_HORARIA` con su zona IANA. El valor inicial es `America/Mexico_City`.
+3. Sube el sketch Wi-Fi. Pulsa **B**, selecciona **1** para entrada o **2** para salida y coloca un dedo registrado. El Monitor Serie a **115200** muestra el folio cuando Supabase confirma. Una marcación requiere Wi-Fi y hora sincronizada. Para una nueva marcación, retira el dedo y vuelve a seleccionar el tipo.
+
+Para probar una fecha de 2026, usa **B → 3** para entrada manual o **B → 4** para salida manual. Teclea `DDMMHHMM` con hora de 24 horas. Por ejemplo, `23110805` representa el 23 de noviembre de 2026 a las 08:05 en la zona de asistencia. El lector pedirá la huella al completar los ocho dígitos. Pulsa **\*** para cancelar. Supabase guarda estas pruebas con `fecha_manual = true` y evalúa sus duplicados por separado de las marcaciones con hora del servidor.
+
+En el modo B, el ESP32 obtiene por HTTPS las plantillas activas asignadas al lector y las compara en la memoria temporal del AS608. La función de asistencia valida nuevamente la credencial antes de guardar la marcación.
+
+La hora de la marcación es la de recepción en PostgreSQL. Cada marcación se evalúa contra el horario asignado al empleado en la zona horaria de asistencia. La entrada se admite hasta 30 minutos antes del inicio del periodo, una vez concluido el periodo anterior. El retardo comienza después de los 10 minutos de tolerancia. Una primera entrada a las `24:00` se interpreta como inicio a medianoche, y las salidas a `24:00` cierran la jornada del día anterior. Los reintentos de red comparten un identificador. Una segunda lectura intencional del mismo tipo y periodo se guarda como duplicada y genera su incidencia.
+
+## Consultar asistencias desde el portal
+
+Aplica [consulta-asistencias.sql](supabase/consulta-asistencias.sql) en Supabase y actualiza [gestionar-catalogos](supabase/functions/gestionar-catalogos/index.ts). Entra con una cuenta administrativa y abre **Asistencia** para buscar por nombre, número de empleado o fecha. La consulta usa la misma zona horaria que el registro de marcaciones.
+
+## Detectar faltas al cierre del turno
+
+1. Ejecuta la versión actualizada de [registro-asistencia.sql](supabase/registro-asistencia.sql) y luego [detectar-faltas.sql](supabase/detectar-faltas.sql). La revisión empieza con los cierres posteriores a la instalación del segundo archivo.
+2. Despliega [detectar-faltas](supabase/functions/detectar-faltas/index.ts) con `supabase functions deploy detectar-faltas --no-verify-jwt`. Define `ASISTENCIA_CRON_SECRET` en los secretos de Edge Functions con un valor aleatorio de al menos 32 caracteres. Puedes generarlo con `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+3. Habilita Supabase Cron y `pg_net`. En Vault, guarda la URL HTTPS del proyecto como `asistencia_project_url` y el mismo valor de `ASISTENCIA_CRON_SECRET` como `asistencia_cron_secret`. Ejecuta [cron-detectar-faltas.sql](supabase/cron-detectar-faltas.sql) para revisar los cierres cada cinco minutos.
+
+La revisión usa la zona horaria y el horario vigente de cada empleado activo. Una jornada de viernes puede terminar el sábado. Una entrada sin salida o una salida sin entrada genera una marcación incompleta al cerrar el periodo. Las faltas se evalúan al terminar la jornada completa y las incidencias se guardan como pendientes en `public.incidencia`. Las marcaciones manuales de prueba quedan fuera de la revisión.
+
 ## Conectar otro proyecto Supabase
 
-Si vas a usar otro proyecto Supabase, actualiza `LOGIN_URL` con la URL completa de `login-empleado` y `PUBLIC_API_KEY` con la clave pública de ese proyecto en [src/config/login.js](src/config/login.js).
+Si vas a usar otro proyecto Supabase, actualiza `LOGIN_URL` con la URL completa de `login-empleado` y `PUBLIC_API_KEY` con la clave pública de ese proyecto en [src/config/login.js](src/config/login.js). En el sketch Wi-Fi actualiza también `URL_ASISTENCIA` y `API_PUBLICA` para asistencia.
 
 Prepara los datos de empleados y despliega `login-empleado`, `sesion-empleado` y `gestionar-catalogos`. Para habilitar **Editar → Huellas**, despliega `gestionar-huellas` y aplica [registro-huellas.sql](supabase/registro-huellas.sql) sobre el esquema de huellas existente. Consulta [LOGIN.md](LOGIN.md) para configurar el login y las sesiones.

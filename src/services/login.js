@@ -81,11 +81,12 @@ export async function solicitar_catalogo(body, token, signal) {
     if (data?.ok === false) throw new Error('Supabase rechazó esta sesión. Vuelve a iniciar sesión e inténtalo de nuevo.');
     throw new Error('Supabase rechazó la solicitud. Revisa la clave pública y Verify JWT en gestionar-catalogos.');
   }
-  if (response.status === 403) throw new Error('Se requiere el rol administrativo para consultar los catálogos.');
+  if (response.status === 403) throw new Error('Se requiere el rol administrativo para consultar esta sección.');
   if (response.status === 404 && data?.ok !== false) {
     throw new Error('No se encontró gestionar-catalogos en el proyecto de Supabase del login.');
   }
-  if (data?.error === 'Acción inválida' && (body.accion === 'crear' || body.accion === 'borrar')) {
+  if ((data?.error === 'Acción inválida' && (body.accion === 'crear' || body.accion === 'borrar')) ||
+      (body.accion === 'listar_asistencias' && data?.error === 'Catálogo inválido')) {
     throw new Error('Actualiza el código de gestionar-catalogos en Supabase para habilitar esta acción.');
   }
   if (!response.ok) {
@@ -96,7 +97,17 @@ export async function solicitar_catalogo(body, token, signal) {
     if (body.accion === 'crear') throw creacion_sin_confirmar();
     throw new Error('El servidor devolvió una respuesta inesperada.');
   }
-  if (body.accion === 'listar') {
+  if (body.accion === 'listar_asistencias') {
+    const es_instante = (valor) => typeof valor === 'string' && Number.isFinite(Date.parse(valor));
+    if (!Array.isArray(data.registros) || typeof data.zona_horaria !== 'string' ||
+        !data.registros.every(registro => Number.isInteger(registro?.id) &&
+          Number.isInteger(registro.id_empleado) && typeof registro.nombre_empleado === 'string' &&
+          es_instante(registro.fecha_hora)) ||
+        (data.siguiente !== null && (!Number.isInteger(data.siguiente?.id) ||
+          !es_instante(data.siguiente?.fecha_hora)))) {
+      throw new Error('El servidor devolvió una lista de asistencias con un formato inesperado.');
+    }
+  } else if (body.accion === 'listar') {
     if (!Array.isArray(data.registros) || !data.registros.every(registro => Number.isInteger(registro?.id)) ||
         (data.siguiente_id !== null && (!Number.isInteger(data.siguiente_id) || data.siguiente_id <= (body.despues_de ?? 0)))) {
       throw new Error('El servidor devolvió una lista con un formato inesperado.');

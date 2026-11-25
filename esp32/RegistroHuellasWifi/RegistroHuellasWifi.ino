@@ -4,12 +4,17 @@
 #include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <time.h>
 #include <esp_random.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/sha256.h>
 #include <memory>
 
 // Configuración del lector. Guarda tu copia configurada fuera del repositorio.
+//constexpr char WIFI_SSID[] = "INFINITUM63BA";
+//constexpr char WIFI_PASSWORD[] = "ZYV9fMyW3P";
 constexpr char WIFI_SSID[] = "INFINITUM63BA";
 constexpr char WIFI_PASSWORD[] = "ZYV9fMyW3P";
 constexpr char ID_LECTOR[] = "lector-01";
@@ -17,6 +22,13 @@ constexpr char CLAVE_LECTOR[] = "d79aea4b37a94cd8bea5883ecaf04ec5d916f5e164bd46d
 constexpr int PIN_RX_AS608 = 16;
 constexpr int PIN_TX_AS608 = 17;
 constexpr unsigned long BAUD_AS608 = 57600;
+
+// HTTPS del proyecto. La autenticación privada usa la clave individual del lector.
+constexpr char URL_ASISTENCIA[] = "https://yoimzmmxvttomyeixjmn.supabase.co/functions/v1/registrar-asistencia";
+constexpr char API_PUBLICA[] = "sb_publishable_V4GOMrFOAC9xVELTizPVYA_nrDC73bQ";
+// Raices de confianza incluidas en el nucleo Arduino-ESP32.
+extern const uint8_t certificadosIntegradosInicio[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t certificadosIntegradosFin[] asm("_binary_x509_crt_bundle_end");
 
 // Encapsula el UART. Las futuras acciones del ESP32 pueden reutilizar este sensor.
 class SensorHuellas {
@@ -31,6 +43,8 @@ private:
   WebServer& servidor;
   Adafruit_Fingerprint sensor{&Serial2};
   static constexpr uint8_t LEER_INDICE = 0x1F;
+  static constexpr uint8_t CARGAR_TEMPORAL = 0x09;
+  static constexpr uint8_t COMPARAR_BUFFERS = 0x03;
   const char* paso = "preparando";
 
   struct Paquete {
@@ -78,13 +92,34 @@ private:
     return suma == ((checksum[0] << 8) | checksum[1]);
   }
 
-  bool comandoConAcuse(uint8_t codigo, uint8_t parametro, Paquete& acuse, uint32_t plazo) {
+  bool recibirAcuse(Paquete& acuse, uint32_t plazo) {
+    return recibirPaquete(acuse, plazo) && acuse.tipo == FINGERPRINT_ACKPACKET && acuse.tamano >= 1;
+  }
+
+  bool enviarComando(uint8_t* comando, uint8_t tamano, Paquete& acuse, uint32_t plazo) {
     descartarEntrada();
-    uint8_t comando[] = { codigo, parametro };
-    Adafruit_Fingerprint_Packet paquete(FINGERPRINT_COMMANDPACKET, sizeof(comando), comando);
+    Adafruit_Fingerprint_Packet paquete(FINGERPRINT_COMMANDPACKET, tamano, comando);
     sensor.writeStructuredPacket(paquete);
-    return recibirPaquete(acuse, plazo) && acuse.tipo == FINGERPRINT_ACKPACKET &&
-           acuse.tamano >= 1 && acuse.datos[0] == FINGERPRINT_OK;
+    return recibirAcuse(acuse, plazo);
+  }
+
+  bool comandoConAcuse(uint8_t codigo, uint8_t parametro, Paquete& acuse, uint32_t plazo) {
+    uint8_t comando[] = {codigo, parametro};
+    return enviarComando(comando, sizeof(comando), acuse, plazo) && acuse.datos[0] == FINGERPRINT_OK;
+  }
+
+  bool enviarPaqueteDatos(uint8_t tipo, const uint8_t* datos, size_t tamano) {
+    const uint32_t direccion = sensor.device_addr;
+    const uint16_t longitud = tamano + 2;
+    const uint8_t encabezado[] = {0xEF, 0x01, uint8_t(direccion >> 24), uint8_t(direccion >> 16),
+                                uint8_t(direccion >> 8), uint8_t(direccion), tipo,
+                                uint8_t(longitud >> 8), uint8_t(longitud)};
+    uint16_t suma = tipo + encabezado[7] + encabezado[8];
+    for (size_t i = 0; i < tamano; i++) suma += datos[i];
+    const uint8_t checksum[] = {uint8_t(suma >> 8), uint8_t(suma)};
+    return Serial2.write(encabezado, sizeof(encabezado)) == sizeof(encabezado) &&
+           Serial2.write(datos, tamano) == tamano &&
+           Serial2.write(checksum, sizeof(checksum)) == sizeof(checksum);
   }
 
   bool leerIndice(uint8_t pagina, Paquete& indice) {
@@ -137,12 +172,12 @@ private:
     return false;
   }
 
-  bool exportarPlantilla(uint8_t* plantilla, size_t& tamano) {
+  bool exportarPlantilla(uint8_t* plantilla, size_t& tamano, uint8_t buffer = 1) {
     tamano = 0;
     const uint32_t plazo = millis() + 4500;
     Paquete paquete;
     // UpChar devuelve primero un ACK y después los bloques de datos.
-    if (!comandoConAcuse(FINGERPRINT_UPLOAD, 1, paquete, plazo)) return false;
+    if (!comandoConAcuse(FINGERPRINT_UPLOAD, buffer, paquete, plazo)) return false;
     while (recibirPaquete(paquete, plazo)) {
       if ((paquete.tipo != FINGERPRINT_DATAPACKET && paquete.tipo != FINGERPRINT_ENDDATAPACKET) ||
           tamano + paquete.tamano > TAMANO_MAXIMO) return false;
@@ -222,6 +257,39 @@ public:
     return sensor.storeModel(posicion) == FINGERPRINT_OK;
   }
 
+  uint8_t detectarDedo() { return sensor.getImage(); }
+
+  uint8_t prepararComparacion() { return sensor.image2Tz(1); }
+
+  bool cargarPlantillaTemporal(uint8_t* plantilla, size_t tamano, size_t& recibido) {
+    const size_t bloque = sensor.packet_len;
+    if (bloque != 32 && bloque != 64 && bloque != 128 && bloque != 256) return false;
+    Paquete acuse;
+    if (!comandoConAcuse(CARGAR_TEMPORAL, 2, acuse, millis() + 1000)) return false;
+    for (size_t envio = 0; envio < tamano;) {
+      const size_t cantidad = min(bloque, tamano - envio);
+      const uint8_t tipo = envio + cantidad == tamano ? FINGERPRINT_ENDDATAPACKET : FINGERPRINT_DATAPACKET;
+      if (!enviarPaqueteDatos(tipo, plantilla + envio, cantidad)) return false;
+      envio += cantidad;
+    }
+    Serial2.flush(true);
+    delay(100);
+    // Algunas variantes responden con un segundo ACK. La lectura posterior confirma la carga.
+    if (Serial2.available() &&
+        (!recibirAcuse(acuse, millis() + 1000) || acuse.datos[0] != FINGERPRINT_OK)) return false;
+    return exportarPlantilla(plantilla, recibido, 2);
+  }
+
+  uint8_t compararPlantillaTemporal(uint16_t& puntaje) {
+    uint8_t comando[] = {COMPARAR_BUFFERS};
+    Paquete acuse;
+    if (!enviarComando(comando, sizeof(comando), acuse, millis() + 3000)) return FINGERPRINT_PACKETRECIEVEERR;
+    if (acuse.datos[0] != FINGERPRINT_OK) return acuse.datos[0];
+    if (acuse.tamano < 3) return FINGERPRINT_PACKETRECIEVEERR;
+    puntaje = (uint16_t(acuse.datos[1]) << 8) | acuse.datos[2];
+    return FINGERPRINT_OK;
+  }
+
   bool leer(uint16_t posicion, uint8_t* plantilla, size_t& tamano) {
     return sensor.loadModel(posicion) == FINGERPRINT_OK && exportarPlantilla(plantilla, tamano);
   }
@@ -237,6 +305,7 @@ class RegistroWifi {
   enum class Fase { Libre, Programada, Capturando, Recuperar, Resultado, Cerrar };
   enum class Operacion { Registrar, Reemplazar, Borrar };
   enum class Verificacion { Coincide, Libre, Desconocida };
+  enum class Modo { Huella, Asistencia, Servicios };
   struct Posicion {
     int numero = -1;
     uint8_t hash[32]{};
@@ -266,6 +335,371 @@ class RegistroWifi {
   const char* errorLocal = nullptr;
   uint8_t claveOrden[32], claveResultado[32], hashLector[32];
   uint8_t plantilla[SensorHuellas::TAMANO_MAXIMO];
+
+  static constexpr uint8_t FILAS_TECLADO[] = {13, 12, 14, 27};
+  static constexpr uint8_t COLUMNAS_TECLADO[] = {26, 25, 33, 32};
+  static constexpr char MAPA_TECLADO[][5] = {"123A", "456B", "789C", "*0#D"};
+  Modo modo = Modo::Huella;
+  const char* tipoMarca = nullptr;
+  const char* tipoFechaManual = nullptr;
+  char digitosFechaManual[8]{};
+  size_t cantidadDigitosFecha = 0;
+  char fechaHoraManual[20]{};
+  bool exigirRetiro = false;
+  uint32_t ultimoSondeo = 0, inicioEspera = 0, ultimoEnvio = 0;
+  uint8_t intentosMarca = 0;
+  String cuerpoMarca, idMarca;
+  bool teclaLiberada = true;
+  char ultimaLectura = '\0';
+  char teclaEstable = '\0';
+  uint32_t cambioLectura = 0;
+
+  const char* nombreModo() const {
+    switch (modo) {
+      case Modo::Huella: return "Registro huella";
+      case Modo::Asistencia: return "Asistencia";
+      case Modo::Servicios: return "Servicios";
+    }
+    return "";
+  }
+
+  void mostrarModo() {
+    Serial.printf("Modo: %s\n", nombreModo());
+    if (modo == Modo::Asistencia) {
+      Serial.println("1 = entrada, 2 = salida, 3 = entrada manual, 4 = salida manual.");
+    }
+  }
+
+  void cancelarCaptura() {
+    tipoMarca = nullptr;
+    tipoFechaManual = nullptr;
+    cantidadDigitosFecha = 0;
+    fechaHoraManual[0] = '\0';
+  }
+
+  void prepararMarca(const char* tipo) {
+    if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) {
+      cancelarCaptura();
+      Serial.println("Espera la conexión Wi-Fi y la sincronización de la hora. Luego vuelve a seleccionar.");
+      return;
+    }
+    if (!sensor.disponible()) {
+      cancelarCaptura();
+      Serial.println("El AS608 no responde.");
+      return;
+    }
+    tipoMarca = tipo;
+    inicioEspera = millis();
+    Serial.printf("Marcación de %s. %s\n", tipoMarca,
+                  exigirRetiro ? "Retira el dedo y vuelve a colocarlo." : "Coloca el dedo.");
+  }
+
+  void aceptarDigitoFechaManual(char digito) {
+    digitosFechaManual[cantidadDigitosFecha++] = digito;
+    if (cantidadDigitosFecha < sizeof(digitosFechaManual)) return;
+    const auto leerPar = [this](size_t indice) {
+      return static_cast<unsigned>((digitosFechaManual[indice] - '0') * 10 +
+                                    digitosFechaManual[indice + 1] - '0');
+    };
+    const unsigned dia = leerPar(0), mes = leerPar(2), hora = leerPar(4), minutos = leerPar(6);
+    static constexpr uint8_t diasPorMes[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    cantidadDigitosFecha = 0;
+    if (mes < 1 || mes > 12 || dia < 1 || dia > diasPorMes[mes - 1] || hora > 23 || minutos > 59) {
+      Serial.println("Fecha u hora inválida. Escribe de nuevo DDMMHHMM para 2026, o pulsa * para cancelar.");
+      return;
+    }
+    snprintf(fechaHoraManual, sizeof(fechaHoraManual), "2026-%02u-%02uT%02u:%02u:00", mes, dia, hora, minutos);
+    Serial.printf("Fecha de prueba: %02u/%02u/2026 %02u:%02u.\n", dia, mes, hora, minutos);
+    const char* tipo = tipoFechaManual;
+    tipoFechaManual = nullptr;
+    prepararMarca(tipo);
+  }
+
+  int consultarAsistencia(const String& cuerpo, JsonDocument& respuesta) {
+    WiFiClientSecure tls;
+    const size_t tamanoBundle = reinterpret_cast<uintptr_t>(certificadosIntegradosFin) -
+                                reinterpret_cast<uintptr_t>(certificadosIntegradosInicio);
+    tls.setCACertBundle(certificadosIntegradosInicio, tamanoBundle);
+    tls.setHandshakeTimeout(5);
+    HTTPClient http;
+    http.setConnectTimeout(4000);
+    http.setTimeout(5000);
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    int codigo = 0;
+    if (WiFi.status() == WL_CONNECTED && http.begin(tls, URL_ASISTENCIA)) {
+      http.addHeader("Content-Type", "application/json");
+      http.addHeader("apikey", API_PUBLICA);
+      http.addHeader("x-device-id", ID_LECTOR);
+      http.addHeader("x-device-key", CLAVE_LECTOR);
+      codigo = http.POST(cuerpo);
+      if (codigo > 0) {
+        const DeserializationError fallo = deserializeJson(respuesta, http.getString());
+        if (fallo) {
+          respuesta.clear();
+          Serial.printf("Respuesta de Supabase no legible (HTTP %d): %s.\n", codigo, fallo.c_str());
+        }
+      } else {
+        Serial.printf("Error HTTPS %d: %s.\n", codigo, HTTPClient::errorToString(codigo).c_str());
+        char detalle[160];
+        if (tls.lastError(detalle, sizeof(detalle)) != 0) Serial.printf("TLS: %.159s\n", detalle);
+      }
+      http.end();
+    } else {
+      Serial.println(WiFi.status() == WL_CONNECTED
+                     ? "No se pudo inicializar HTTPS para asistencia."
+                     : "El ESP32 perdió la conexión Wi-Fi antes del envío.");
+    }
+    return codigo;
+  }
+
+  void enviarMarca() {
+    JsonDocument respuesta;
+    const int codigo = consultarAsistencia(cuerpoMarca, respuesta);
+    const JsonVariantConst marca = respuesta["solicitud"];
+    if (codigo == 200 && respuesta["ok"] == true && marca["id"].is<int>() &&
+        idMarca == (marca["id_solicitud"] | "")) {
+      const char* resultadoMarca = marca["resultado"] | "";
+      const char* estado = marca["estado"] | "";
+      const bool entrada = strcmp(tipoMarca, "entrada") == 0;
+      const char* mensaje = "Asistencia guardada";
+      if (strcmp(estado, "fuera_horario") == 0) {
+        mensaje = entrada ? "Entrada fuera de horario" : "Salida fuera de horario";
+      } else if (strcmp(estado, "duplicada") == 0) {
+        mensaje = entrada ? "Entrada duplicada" : "Salida duplicada";
+      } else if (strcmp(resultadoMarca, "retardo") == 0) {
+        mensaje = "Entrada con retardo";
+      } else if (strcmp(resultadoMarca, "salida_anticipada") == 0) {
+        mensaje = "Salida anticipada";
+      } else if (strcmp(resultadoMarca, "valida") == 0) {
+        mensaje = entrada ? "Entrada correcta" : "Salida correcta";
+      }
+      Serial.printf("%s%s. Folio %d.\n", fechaHoraManual[0] ? "Prueba manual: " : "",
+                    mensaje, marca["id"].as<int>());
+    } else if (codigo >= 400 && codigo < 500 && codigo != 408 && codigo != 429) {
+      Serial.printf("Marcación rechazada (HTTP %d): %s\n", codigo, respuesta["error"] | "Revisa el lector.");
+    } else {
+      if (codigo > 0) {
+        Serial.printf("Asistencia sin confirmar (HTTP %d): %.180s\n", codigo,
+                      respuesta["error"] | "La respuesta no contiene un folio válido para esta solicitud.");
+      }
+      if (intentosMarca < 3) {
+        Serial.println("Reintentando la misma solicitud.");
+        return;
+      }
+      Serial.printf("Marcación sin confirmar. Solicitud %s.\n", idMarca.c_str());
+    }
+    cancelarCaptura();
+    cuerpoMarca = "";
+    idMarca = "";
+    mostrarModo();
+  }
+
+  bool buscarPlantillaSupabase(Posicion& mejor) {
+    int desde = 0;
+    uint16_t mejorPuntaje = 0;
+    bool empate = false;
+    bool hayPlantillas = false;
+    const uint32_t limite = millis() + 120000;
+    do {
+      JsonDocument consulta, respuesta;
+      consulta["accion"] = "plantillas";
+      consulta["desde"] = desde;
+      String json;
+      serializeJson(consulta, json);
+      const int codigo = consultarAsistencia(json, respuesta);
+      const JsonArrayConst filas = respuesta["plantillas"];
+      if (codigo != 200 || respuesta["ok"] != true || filas.isNull()) {
+        Serial.printf("No se pudieron consultar las huellas en Supabase (HTTP %d): %s\n",
+                      codigo, respuesta["error"] | "Revisa la conexión y la Edge Function.");
+        return false;
+      }
+      for (JsonVariantConst fila : filas) {
+        if (!tiempo(limite)) {
+          Serial.println("Tiempo agotado al comparar las huellas de Supabase.");
+          return false;
+        }
+        servidor.handleClient();
+        hayPlantillas = true;
+        const char* hex = fila["hex"] | "";
+        const size_t longitudHex = strlen(hex);
+        const size_t tamano = longitudHex / 2;
+        const int posicion = fila["id_plantilla"] | -1;
+        uint8_t digest[32], verificacion[32];
+        if (posicion < 0 || posicion > 65535 || longitudHex % 2 ||
+            tamano < 128 || tamano > sizeof(plantilla) ||
+            !desdeHex(hex, plantilla, tamano) || !hash(plantilla, tamano, digest)) {
+          Serial.println("Supabase devolvió una plantilla inválida.");
+          return false;
+        }
+        size_t recibido = 0;
+        if (!sensor.cargarPlantillaTemporal(plantilla, tamano, recibido) || recibido != tamano ||
+            !hash(plantilla, recibido, verificacion) || memcmp(digest, verificacion, sizeof(digest)) != 0) {
+          Serial.println("El AS608 no pudo cargar o verificar la plantilla de Supabase.");
+          return false;
+        }
+        uint16_t puntaje = 0;
+        const uint8_t resultado = sensor.compararPlantillaTemporal(puntaje);
+        if (resultado == FINGERPRINT_NOMATCH || resultado == FINGERPRINT_NOTFOUND) continue;
+        if (resultado != FINGERPRINT_OK) {
+          Serial.printf("Error al comparar la huella (0x%02X).\n", static_cast<unsigned>(resultado));
+          return false;
+        }
+        if (mejor.numero < 0 || puntaje > mejorPuntaje) {
+          mejor.numero = posicion;
+          memcpy(mejor.hash, digest, sizeof(mejor.hash));
+          mejorPuntaje = puntaje;
+          empate = false;
+        } else if (puntaje == mejorPuntaje) {
+          empate = true;
+        }
+      }
+      const JsonVariantConst siguiente = respuesta["siguiente"];
+      if (siguiente.isNull()) break;
+      if (!siguiente.is<int>() || siguiente.as<int>() <= desde || filas.size() == 0) {
+        Serial.println("Supabase devolvió una página de huellas inválida.");
+        return false;
+      }
+      desde = siguiente.as<int>();
+      if (!tiempo(limite)) {
+        Serial.println("Tiempo agotado al consultar las huellas de Supabase.");
+        return false;
+      }
+    } while (true);
+
+    if (!hayPlantillas) Serial.println("Supabase no tiene huellas activas asignadas a este lector.");
+    else if (empate) Serial.println("Hay más de una coincidencia con el mismo puntaje. Vuelve a colocar el dedo.");
+    else if (mejor.numero < 0) Serial.println("La huella no coincide con las plantillas de Supabase.");
+    return mejor.numero >= 0 && !empate;
+  }
+
+  void atenderAsistencia() {
+    if (modo != Modo::Asistencia || fase != Fase::Libre) return;
+    if (cuerpoMarca.length()) {
+      if (intentosMarca && millis() - ultimoEnvio < 2500) return;
+      intentosMarca++;
+      enviarMarca();
+      ultimoEnvio = millis();
+      return;
+    }
+    if (tipoMarca && millis() - inicioEspera >= 30000) {
+      cancelarCaptura();
+      Serial.println("Tiempo agotado. Selecciona el tipo de marcación para intentarlo de nuevo.");
+    }
+    if ((!tipoMarca && !exigirRetiro) || millis() - ultimoSondeo < 150) return;
+    ultimoSondeo = millis();
+    const uint8_t imagen = sensor.detectarDedo();
+    if (imagen == FINGERPRINT_NOFINGER) { exigirRetiro = false; return; }
+    if (exigirRetiro) return;
+    exigirRetiro = true;
+    const uint8_t codigo = imagen == FINGERPRINT_OK ? sensor.prepararComparacion() : imagen;
+    if (codigo != FINGERPRINT_OK) {
+      Serial.printf("Lectura fallida en el AS608 (0x%02X). Retira el dedo.\n", static_cast<unsigned>(codigo));
+      return;
+    }
+    Serial.println("Consultando y comparando las huellas de Supabase.");
+    Posicion coincidencia;
+    const bool encontrada = buscarPlantillaSupabase(coincidencia);
+    memset(plantilla, 0, sizeof(plantilla));
+    if (!encontrada) {
+      cancelarCaptura();
+      mostrarModo();
+      return;
+    }
+    Serial.printf("Coincidencia con la credencial %d. Guardando asistencia.\n", coincidencia.numero);
+    String huellaHash;
+    agregarHex(huellaHash, coincidencia.hash, sizeof(coincidencia.hash));
+    uint8_t uuid[16];
+    esp_fill_random(uuid, sizeof(uuid));
+    uuid[6] = (uuid[6] & 0x0F) | 0x40;
+    uuid[8] = (uuid[8] & 0x3F) | 0x80;
+    idMarca = "";
+    for (size_t i = 0; i < sizeof(uuid); i++) {
+      if (i == 4 || i == 6 || i == 8 || i == 10) idMarca += '-';
+      agregarHex(idMarca, uuid + i, 1);
+    }
+    JsonDocument datos;
+    datos["id_solicitud"] = idMarca;
+    datos["id_plantilla"] = coincidencia.numero;
+    datos["hash_plantilla"] = huellaHash;
+    datos["tipo"] = tipoMarca;
+    if (fechaHoraManual[0]) datos["fecha_hora_manual"] = fechaHoraManual;
+    intentosMarca = 0;
+    serializeJson(datos, cuerpoMarca);
+  }
+
+  char leerTeclado() {
+    char encontrada = '\0';
+    for (size_t fila = 0; fila < 4; fila++) {
+      digitalWrite(FILAS_TECLADO[fila], LOW);
+      pinMode(FILAS_TECLADO[fila], OUTPUT);
+      delayMicroseconds(10);
+
+      for (size_t columna = 0; columna < 4; columna++) {
+        if (digitalRead(COLUMNAS_TECLADO[columna]) == LOW) {
+          encontrada = encontrada ? '?' : MAPA_TECLADO[fila][columna];
+        }
+      }
+
+      pinMode(FILAS_TECLADO[fila], INPUT);
+    }
+    return encontrada;
+  }
+
+  void atenderTeclado() {
+    const char lectura = leerTeclado();
+    if (lectura != ultimaLectura) {
+      ultimaLectura = lectura;
+      cambioLectura = millis();
+    }
+    if (lectura == teclaEstable || millis() - cambioLectura < 30) return;
+
+    teclaEstable = lectura;
+    if (lectura == '\0') {
+      teclaLiberada = true;
+      return;
+    }
+    if (!teclaLiberada) return;
+    teclaLiberada = false;
+    if (cuerpoMarca.length()) return;
+    if (modo == Modo::Asistencia) {
+      if (lectura == '*') {
+        cancelarCaptura();
+        mostrarModo();
+        return;
+      }
+      if (lectura >= '0' && lectura <= '9') {
+        if (tipoFechaManual) {
+          aceptarDigitoFechaManual(lectura);
+        } else if (lectura >= '1' && lectura <= '4') {
+          cancelarCaptura();
+          const char* tipo = lectura == '1' || lectura == '3' ? "entrada" : "salida";
+          if (lectura <= '2') {
+            prepararMarca(tipo);
+          } else {
+            tipoFechaManual = tipo;
+            Serial.printf("Prueba de %s. Escribe DDMMHHMM (año 2026). Pulsa * para cancelar.\n", tipo);
+          }
+        }
+        return;
+      }
+    }
+    Modo nuevoModo;
+    switch (lectura) {
+      case 'A': nuevoModo = Modo::Huella; break;
+      case 'B': nuevoModo = Modo::Asistencia; break;
+      case 'C': nuevoModo = Modo::Servicios; break;
+      default: return;
+    }
+    if (nuevoModo == modo) return;
+    if (fase != Fase::Libre) {
+      Serial.println("Termina el registro pendiente antes de cambiar de modo.");
+      return;
+    }
+
+    cancelarCaptura();
+    modo = nuevoModo;
+    mostrarModo();
+  }
 
   static bool tiempo(uint32_t limite) {
     return static_cast<int32_t>(limite - millis()) > 0;
@@ -481,6 +915,10 @@ class RegistroWifi {
       else responderEstado("capturando", 202);
       return;
     }
+    if (modo != Modo::Huella) {
+      fallarHttp(409, "Pulsa A en el teclado para volver al registro de huellas.");
+      return;
+    }
     const uint32_t vigencia = orden["vigencia_ms"] | 0UL;
     if (!nonce.length() || !tiempo(venceNonce) || nonce != (orden["nonce"] | "") ||
         vigencia < 1000 || vigencia > 120000) {
@@ -651,6 +1089,7 @@ public:
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    configTzTime("UTC0", "pool.ntp.org", "time.nist.gov");
     servidor.on("/estado", HTTP_GET, [this] { informar(); });
     servidor.on("/orden", HTTP_POST, [this] { recibirOrden(); });
     servidor.on("/orden", HTTP_OPTIONS, [this] {
@@ -665,11 +1104,17 @@ public:
     servidor.begin();
     listo = true;
     Serial.println("Esperando conexión Wi-Fi.");
+    for (uint8_t pin : FILAS_TECLADO) pinMode(pin, INPUT);
+    for (uint8_t pin : COLUMNAS_TECLADO) pinMode(pin, INPUT_PULLUP);
+    Serial.println("Teclado: A = registrar huella, B = registrar asistencia, C = servicios");
+    mostrarModo();
   }
 
   void atender() {
     if (!listo) { delay(1000); return; }
-    if (WiFi.status() == WL_CONNECTED) {
+    atenderTeclado();
+    const bool wifiConectado = WiFi.status() == WL_CONNECTED;
+    if (wifiConectado) {
       if (!ipMostrada) {
         ipMostrada = true;
         Serial.print("IP del lector: ");
@@ -693,6 +1138,7 @@ public:
     } else if (fase == Fase::Cerrar) {
       cerrar();
     }
+    atenderAsistencia();
     delay(5);
   }
 };

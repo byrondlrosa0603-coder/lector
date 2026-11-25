@@ -53,14 +53,25 @@ Deno.serve(async (request) => {
 
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return error('Se requiere un objeto JSON', 400);
-    if (!['tomar', 'confirmar', 'fallar'].includes(body.accion)) return error('Acción inválida', 400);
+    if (!['tomar', 'confirmar', 'fallar', 'asistencia'].includes(body.accion)) return error('Acción inválida', 400);
     const params = { p_id_dispositivo: lector.id, p_accion: body.accion };
     if (body.accion !== 'tomar' && (typeof body.id_solicitud !== 'string' || !uuid.test(body.id_solicitud))) {
       return error('Solicitud inválida', 400);
     }
 
     let resultado;
-    if (body.accion === 'confirmar') {
+    if (body.accion === 'asistencia') {
+      if (!['entrada', 'salida'].includes(body.tipo) || !Number.isInteger(body.id_plantilla) ||
+          body.id_plantilla < 0 || body.id_plantilla > 65535 ||
+          typeof body.hash_plantilla !== 'string' || !/^[a-f0-9]{64}$/.test(body.hash_plantilla)) {
+        return error('Marcación inválida', 400);
+      }
+      resultado = await db.rpc('registrar_asistencia_huella', {
+        p_dispositivo: lector.id, p_solicitud: body.id_solicitud, p_tipo: body.tipo,
+        p_posicion: body.id_plantilla, p_hash: body.hash_plantilla,
+        p_zona: Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City',
+      });
+    } else if (body.accion === 'confirmar') {
       if (!Number.isInteger(body.id_plantilla) || body.id_plantilla < 0 || body.id_plantilla > 65535 ||
           typeof body.plantilla_hex !== 'string' || !/^(?:[a-f0-9]{2}){128,2048}$/.test(body.plantilla_hex)) {
         return error('Posición o plantilla inválida', 400);
@@ -80,7 +91,8 @@ Deno.serve(async (request) => {
 
     const status_por_codigo: Record<string, number> = { PT400: 400, PT403: 403, PT404: 404, PT409: 409 };
     const fallo = resultado.error;
-    if (fallo?.code === 'PGRST202') return error('Ejecuta registro-huellas.sql en Supabase', 500);
+    if (fallo?.code === 'PGRST202') return error(body.accion === 'asistencia'
+      ? 'Aplica registro-asistencia.sql en Supabase' : 'Ejecuta registro-huellas.sql en Supabase', 500);
     if (fallo && Object.hasOwn(status_por_codigo, fallo.code)) return error(fallo.message, status_por_codigo[fallo.code]);
     if (fallo) return error('No se pudo procesar la solicitud del lector', 500);
     return responder({ ok: true, solicitud: resultado.data });

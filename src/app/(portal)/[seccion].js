@@ -4,6 +4,7 @@ import { useSession } from '../../use-session';
 import { nombre_rol, opciones_portal } from '../../config/portal';
 import BiometricSettings from '../../components/BiometricSettings';
 import Catalogos from '../../components/Catalogos';
+import AsistenciasAdmin from '../../components/AsistenciasAdmin';
 
 export default function PortalScreen() {
   const { seccion } = useLocalSearchParams();
@@ -15,6 +16,7 @@ export default function PortalScreen() {
   if (!opcion) return <Redirect href="/inicio" />;
   const inicio = seccion === 'inicio';
   const editar = seccion === 'editar';
+  const asistencias_admin = seccion === 'asistencia' && empleado.rol === 'administrativo';
   const android = Platform.OS === 'android';
   const subtitulo_editar = Platform.OS === 'web'
     ? 'Administra el personal, las áreas y los horarios del centro de trabajo.'
@@ -24,7 +26,10 @@ export default function PortalScreen() {
   return <View style={styles.page}>
     <Text style={styles.eyebrow}>{nombre_rol(empleado.rol).toUpperCase()} / {opcion.titulo.toUpperCase()}</Text>
     <Text accessibilityRole="header" style={styles.heading}>{inicio ? 'Tu espacio de trabajo' : opcion.titulo}</Text>
-    <Text style={styles.subtitle}>{inicio ? 'Tu acceso y tu asistencia, en un solo lugar.' : editar ? subtitulo_editar : 'Esta sección está lista para incorporar su contenido.'}</Text>
+    <Text style={styles.subtitle}>{inicio ? 'Tu acceso y tu asistencia, en un solo lugar.'
+      : editar ? subtitulo_editar
+      : asistencias_admin ? 'Consulta las entradas y salidas del personal.'
+      : 'Esta sección está lista para incorporar su contenido.'}</Text>
     {inicio ? <View style={[styles.welcome, android && styles.androidWelcome]}>
       <View style={[styles.welcomeTop, android && styles.androidWelcomeTop]}>
         <View style={[styles.avatar, android && styles.androidAvatar]}><Text style={styles.initials}>{iniciales}</Text></View>
@@ -38,7 +43,7 @@ export default function PortalScreen() {
         <View style={styles.detail}><Text style={styles.label}>ID DE EMPLEADO</Text><Text style={styles.value}>{empleado.id}</Text></View>
         <View style={styles.detail}><Text style={styles.label}>CORREO ELECTRÓNICO</Text><Text style={styles.value}>{empleado.correo || 'Sin correo registrado'}</Text></View>
       </View>
-    </View> : editar ? <Catalogos key={empleado.id} /> : <View style={styles.placeholder}>
+    </View> : editar ? <Catalogos key={empleado.id} /> : asistencias_admin ? <AsistenciasAdmin key={empleado.id} /> : <View style={styles.placeholder}>
       <View style={styles.placeholderIcon}><Text style={styles.symbol}>{opcion.simbolo}</Text></View>
       <Text style={styles.emptyTitle}>{opcion.titulo}</Text>
       <Text style={styles.emptyText}>Próximamente encontrarás aquí las opciones de esta sección.</Text>

@@ -128,6 +128,74 @@ Deno.serve(async (request) => {
     const body: unknown = await request.json().catch(() => null);
     if (!es_objeto(body)) return error('Se requiere un objeto JSON', 400);
     const { accion, catalogo } = body;
+
+    if (accion === 'listar_asistencias') {
+      const { nombre, id_empleado, fecha, antes_de } = body;
+      if (nombre !== undefined && (typeof nombre !== 'string' || nombre.length > 120)) {
+        return error('El nombre debe tener hasta 120 caracteres', 400);
+      }
+      if (id_empleado !== undefined && !es_id(id_empleado)) return error('Número de empleado inválido', 400);
+      if (fecha !== undefined) {
+        if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) || fecha.startsWith('0000')) {
+          return error('Fecha inválida', 400);
+        }
+        const dia = new Date(fecha);
+        if (!Number.isFinite(dia.getTime()) || dia.toISOString().slice(0, 10) !== fecha) {
+          return error('Fecha inválida', 400);
+        }
+      }
+      if (antes_de !== undefined &&
+          (!es_objeto(antes_de) || !es_id(antes_de.id) || typeof antes_de.fecha_hora !== 'string' ||
+            antes_de.fecha_hora.length > 40 || !Number.isFinite(Date.parse(antes_de.fecha_hora)))) {
+        return error('Cursor inválido', 400);
+      }
+
+      const zona_horaria = Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City';
+      try {
+        new Intl.DateTimeFormat('es-MX', { timeZone: zona_horaria });
+      } catch {
+        return error('La zona horaria de asistencia no es válida', 500);
+      }
+      const cursor = es_objeto(antes_de) ? antes_de : null;
+      const { data, error: fallo } = await db.rpc('listar_asistencias_admin', {
+        p_nombre: typeof nombre === 'string' ? nombre.trim() : null,
+        p_id_empleado: id_empleado ?? null,
+        p_fecha: fecha ?? null,
+        p_zona: zona_horaria,
+        p_antes_de_fecha: cursor?.fecha_hora ?? null,
+        p_antes_de_id: cursor?.id ?? null,
+      });
+      if (fallo?.code === 'PGRST202') return error('Aplica consulta-asistencias.sql en Supabase', 500);
+      if (fallo || !Array.isArray(data)) return error('No se pudieron consultar las asistencias', 500);
+      const por_pagina = 25;
+      const registros = data.slice(0, por_pagina);
+      const ultimo = registros[registros.length - 1];
+      const siguiente = data.length > por_pagina ? { id: ultimo.id, fecha_hora: ultimo.fecha_hora } : null;
+
+      const folios_validos = registros.filter(registro => registro.estado === 'valida').map(registro => registro.id);
+      const incidencias = new Set<string>();
+      if (folios_validos.length) {
+        const { data: filas, error: fallo_incidencias } = await db.from('incidencia')
+          .select('id_registro_asistencia,tipo_incidencia!inner(nombre)')
+          .in('id_registro_asistencia', folios_validos)
+          .in('tipo_incidencia.nombre', ['Retardo', 'Salida anticipada']);
+        if (fallo_incidencias || !filas) return error('No se pudieron consultar los resultados de asistencia', 500);
+        for (const fila of filas) {
+          const tipo = Array.isArray(fila.tipo_incidencia) ? fila.tipo_incidencia[0] : fila.tipo_incidencia;
+          if (tipo?.nombre) incidencias.add(`${fila.id_registro_asistencia}:${tipo.nombre}`);
+        }
+      }
+      const con_resultado = registros.map(registro => {
+        let resultado = registro.estado;
+        if (resultado === 'valida') {
+          if (registro.tipo === 'entrada' && incidencias.has(`${registro.id}:Retardo`)) resultado = 'retardo';
+          if (registro.tipo === 'salida' && incidencias.has(`${registro.id}:Salida anticipada`)) resultado = 'salida_anticipada';
+        }
+        return { ...registro, resultado };
+      });
+      return responder({ ok: true, registros: con_resultado, siguiente, zona_horaria });
+    }
+
     if (catalogo !== 'empleados' && catalogo !== 'areas' && catalogo !== 'horarios') {
       return error('Catálogo inválido', 400);
     }
