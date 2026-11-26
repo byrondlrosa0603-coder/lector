@@ -30,6 +30,12 @@ function hora(valor: unknown) {
       /^24:00(?::00(?:\.0{1,6})?)?$/.test(limpia)) return limpia;
 }
 
+function fecha_iso(valor: unknown) {
+  if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor) || valor.startsWith('0000')) return undefined;
+  const dia = new Date(valor);
+  if (Number.isFinite(dia.getTime()) && dia.toISOString().slice(0, 10) === valor) return valor;
+}
+
 const nombre: Validador = (valor) => texto(valor, 100);
 const id: Validador = (valor) => es_id(valor) ? valor : undefined;
 const hora_opcional: Validador = (valor) => valor === null ? null : hora(valor);
@@ -37,7 +43,7 @@ const hora_opcional: Validador = (valor) => valor === null ? null : hora(valor);
 const catalogos = {
   empleados: {
     tabla: 'empleado',
-    campos: 'id,nombre,apellido,correo,rol,estado,id_horario,id_area',
+    campos: 'id,nombre,apellido,correo,rol,estado,id_horario,id_area,fecha_alta',
     requeridos: ['nombre', 'apellido', 'id_area', 'id_horario'],
     editar: {
       nombre,
@@ -51,6 +57,7 @@ const catalogos = {
       estado: (valor) => typeof valor === 'boolean' ? valor : undefined,
       id_horario: id,
       id_area: id,
+      fecha_alta: (valor) => valor === null ? null : fecha_iso(valor),
     },
   },
   areas: {
@@ -123,11 +130,72 @@ Deno.serve(async (request) => {
       .select('rol,estado').eq('id', sesion.id_empleado).maybeSingle();
     if (error_empleado) return error('No se pudo validar el empleado', 500);
     if (!empleado?.estado) return error('Sesión inválida', 401);
-    if (empleado.rol !== 'administrativo') return error('Se requiere el rol administrativo', 403);
 
     const body: unknown = await request.json().catch(() => null);
     if (!es_objeto(body)) return error('Se requiere un objeto JSON', 400);
     const { accion, catalogo } = body;
+
+    if (accion === 'listar_justificaciones') {
+      const revision = body.vista === 'revision';
+      if (!revision && body.vista !== 'propias') return error('Vista inválida', 400);
+      if (revision && empleado.rol !== 'administrativo') return error('Se requiere el rol administrativo', 403);
+      if (body.fecha !== undefined && !fecha_iso(body.fecha)) return error('Fecha inválida', 400);
+      if (body.antes_de !== undefined && !es_id(body.antes_de)) return error('Cursor inválido', 400);
+      let consulta = db.from('justificacion')
+        .select('id,id_empleado,fecha_falta,descripcion,estado,persona:empleado!id_empleado(nombre,apellido)')
+        .not('fecha_falta', 'is', null).order('id', { ascending: false }).limit(26);
+      consulta = revision ? consulta.eq('estado', 'pendiente').neq('id_empleado', sesion.id_empleado)
+        : consulta.eq('id_empleado', sesion.id_empleado);
+      if (typeof body.fecha === 'string') consulta = consulta.eq('fecha_falta', body.fecha);
+      if (es_id(body.antes_de)) consulta = consulta.lt('id', body.antes_de);
+      const { data, error: fallo } = await consulta;
+      if (fallo || !data) return error('No se pudieron consultar las justificaciones. Verifica que se aplicó justificaciones-falta.sql.', 500);
+      return responder({ ok: true, registros: data.slice(0, 25), siguiente: data.length > 25 ? data[24].id : null });
+    }
+
+    if (accion === 'solicitar_justificacion' || accion === 'resolver_justificacion') {
+      const actor = sesion.id_empleado;
+      let operacion;
+      if (accion === 'solicitar_justificacion') {
+        const fecha = fecha_iso(body.fecha);
+        const motivo = texto(body.motivo, 500);
+        if (!fecha || !motivo) return error('Indica la fecha y un motivo de hasta 500 caracteres.', 400);
+        operacion = db.rpc('solicitar_justificacion_falta', { p_actor: actor, p_fecha: fecha, p_motivo: motivo,
+          p_zona: Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City' });
+      } else {
+        if (empleado.rol !== 'administrativo') return error('Se requiere el rol administrativo', 403);
+        if (!es_id(body.id) || (body.estado !== 'aprobada' && body.estado !== 'rechazada')) return error('Resolución inválida', 400);
+        operacion = db.rpc('resolver_justificacion_falta', { p_actor: actor, p_id: body.id, p_estado: body.estado });
+      }
+      const { data: id, error: fallo } = await operacion;
+      if (fallo && ['PT400','PT403','PT404','PT409'].includes(fallo.code)) return error(fallo.message, Number(fallo.code.slice(2)));
+      if (fallo?.code === 'PGRST202') return error('Aplica justificaciones-falta.sql en Supabase.', 500);
+      if (fallo || !id) return error('No se pudo confirmar la operación. Actualiza tus solicitudes.', 500);
+      return responder({ ok: true, id });
+    }
+
+    if (accion === 'calendario_empleado') {
+      if (empleado.rol !== 'empleado' && empleado.rol !== 'administrativo') return error('Rol no autorizado', 403);
+      const { mes } = body;
+      const fecha = typeof mes === 'string' && /^\d{4}-\d{2}$/.test(mes) ? fecha_iso(`${mes}-01`) : undefined;
+      if (mes !== undefined && fecha === undefined) return error('Mes inválido', 400);
+      const zona_horaria = Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City';
+      const { data, error: fallo } = await db.rpc('calendario_asistencia_empleado', {
+        p_id_empleado: sesion.id_empleado, p_mes: fecha ?? null, p_zona: zona_horaria,
+      });
+      if (fallo?.code === 'PGRST202') return error('Aplica calendario-asistencia-empleado.sql en Supabase', 500);
+      if (fallo) return error('No se pudo consultar el calendario de asistencia', 500);
+      if (!data) return error('Sesión inválida', 401);
+      const { data: solicitudes, error: error_solicitudes } = await db.from('justificacion')
+        .select('fecha_falta,estado').eq('id_empleado', sesion.id_empleado)
+        .gte('fecha_falta', data.dias[0].fecha).lte('fecha_falta', data.dias[data.dias.length - 1].fecha);
+      if (error_solicitudes) return error('No se pudieron consultar las justificaciones. Verifica que se aplicó justificaciones-falta.sql.', 500);
+      const estados = new Map(solicitudes?.map(s => [s.fecha_falta, s.estado]));
+      const dias = data.dias.map((dia: { fecha: string }) => ({ ...dia, justificacion: estados.get(dia.fecha) ?? null }));
+      return responder({ ok: true, ...data, dias, zona_horaria });
+    }
+
+    if (empleado.rol !== 'administrativo') return error('Se requiere el rol administrativo', 403);
 
     if (accion === 'listar_asistencias') {
       const { nombre, id_empleado, fecha, antes_de } = body;
@@ -135,15 +203,7 @@ Deno.serve(async (request) => {
         return error('El nombre debe tener hasta 120 caracteres', 400);
       }
       if (id_empleado !== undefined && !es_id(id_empleado)) return error('Número de empleado inválido', 400);
-      if (fecha !== undefined) {
-        if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) || fecha.startsWith('0000')) {
-          return error('Fecha inválida', 400);
-        }
-        const dia = new Date(fecha);
-        if (!Number.isFinite(dia.getTime()) || dia.toISOString().slice(0, 10) !== fecha) {
-          return error('Fecha inválida', 400);
-        }
-      }
+      if (fecha !== undefined && fecha_iso(fecha) === undefined) return error('Fecha inválida', 400);
       if (antes_de !== undefined &&
           (!es_objeto(antes_de) || !es_id(antes_de.id) || typeof antes_de.fecha_hora !== 'string' ||
             antes_de.fecha_hora.length > 40 || !Number.isFinite(Date.parse(antes_de.fecha_hora)))) {

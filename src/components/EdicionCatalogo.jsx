@@ -13,6 +13,7 @@ const campos = {
     { campo: 'estado', etiqueta: 'Estado', opciones: [['true', 'Activo'], ['false', 'Inactivo']], inicial: 'true' },
     { campo: 'id_area', etiqueta: 'Área', referencia: 'areas', required: true },
     { campo: 'id_horario', etiqueta: 'Horario', referencia: 'horarios', required: true },
+    { campo: 'fecha_alta', etiqueta: 'Fecha de alta', type: 'date', max: '9999-12-31' },
     { campo: 'password', etiqueta: 'Contraseña inicial', type: 'password', required: true,
       minLength: 8, maxLength: 128, autoComplete: 'new-password' },
   ],
@@ -37,7 +38,8 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
   const catalogo = modulo.catalogo;
   const crear = accion === 'crear';
   const borrar = accion === 'borrar';
-  const formulario = campos[catalogo].filter(campo => crear || campo.campo !== 'password');
+  const formulario = campos[catalogo].filter(({ campo }) =>
+    crear ? campo !== 'fecha_alta' : campo !== 'password');
   const [inicial] = useState(() => Object.fromEntries(formulario.map(({ campo, inicial }) =>
     [campo, String(registro?.[campo] ?? inicial ?? '')])));
   const [valores, set_valores] = useState(inicial);

@@ -5,9 +5,12 @@ import { nombre_rol, opciones_portal } from '../../config/portal';
 import BiometricSettings from '../../components/BiometricSettings';
 import Catalogos from '../../components/Catalogos';
 import AsistenciasAdmin from '../../components/AsistenciasAdmin';
+import AsistenciasEmpleado from '../../components/AsistenciasEmpleado';
+
+import Justificaciones from '../../components/Justificaciones';
 
 export default function PortalScreen() {
-  const { seccion } = useLocalSearchParams();
+  const { seccion, fecha_falta } = useLocalSearchParams();
   const { empleado } = useSession();
   if (!empleado) return <Redirect href="/" />;
   if (seccion === 'empleados' && empleado.rol === 'administrativo') return <Redirect href="/editar" />;
@@ -17,6 +20,11 @@ export default function PortalScreen() {
   const inicio = seccion === 'inicio';
   const editar = seccion === 'editar';
   const asistencias_admin = seccion === 'asistencia' && empleado.rol === 'administrativo';
+  const asistencia_personal = seccion === 'asistencia' && empleado.rol === 'empleado';
+  const fecha = seccion === 'solicitudes' && typeof fecha_falta === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fecha_falta)
+    ? new Date(`${fecha_falta}T00:00:00Z`) : null;
+  const justificar_falta = fecha && !fecha_falta.startsWith('0000') && Number.isFinite(fecha.getTime()) &&
+    fecha.toISOString().slice(0, 10) === fecha_falta;
   const android = Platform.OS === 'android';
   const subtitulo_editar = Platform.OS === 'web'
     ? 'Administra el personal, las áreas y los horarios del centro de trabajo.'
@@ -25,16 +33,18 @@ export default function PortalScreen() {
   const iniciales = `${empleado.nombre?.[0] ?? ''}${empleado.apellido?.[0] ?? ''}`.toUpperCase();
   return <View style={styles.page}>
     <Text style={styles.eyebrow}>{nombre_rol(empleado.rol).toUpperCase()} / {opcion.titulo.toUpperCase()}</Text>
-    <Text accessibilityRole="header" style={styles.heading}>{inicio ? 'Tu espacio de trabajo' : opcion.titulo}</Text>
-    <Text style={styles.subtitle}>{inicio ? 'Tu acceso y tu asistencia, en un solo lugar.'
+    <Text accessibilityRole="header" style={styles.heading}>{inicio ? 'Mi perfil' : opcion.titulo}</Text>
+    <Text style={styles.subtitle}>{inicio ? 'Consulta tus datos y tu historial de asistencia.'
       : editar ? subtitulo_editar
       : asistencias_admin ? 'Consulta las entradas y salidas del personal.'
+      : asistencia_personal ? 'Consulta tus asistencias, retrasos y faltas por día.'
+      : seccion === 'solicitudes' ? 'Solicitudes de justificación de faltas.'
       : 'Esta sección está lista para incorporar su contenido.'}</Text>
     {inicio ? <View style={[styles.welcome, android && styles.androidWelcome]}>
       <View style={[styles.welcomeTop, android && styles.androidWelcomeTop]}>
         <View style={[styles.avatar, android && styles.androidAvatar]}><Text style={styles.initials}>{iniciales}</Text></View>
         <View style={[styles.identity, android && styles.androidIdentity]}>
-          <Text style={styles.greeting}>TE DAMOS LA BIENVENIDA</Text>
+          <Text style={styles.label}>MIS DATOS</Text>
           <Text style={styles.name}>{nombre}</Text>
           <View style={styles.role}><View style={styles.dot} /><Text style={styles.roleText}>{nombre_rol(empleado.rol)}</Text></View>
         </View>
@@ -43,12 +53,22 @@ export default function PortalScreen() {
         <View style={styles.detail}><Text style={styles.label}>ID DE EMPLEADO</Text><Text style={styles.value}>{empleado.id}</Text></View>
         <View style={styles.detail}><Text style={styles.label}>CORREO ELECTRÓNICO</Text><Text style={styles.value}>{empleado.correo || 'Sin correo registrado'}</Text></View>
       </View>
-    </View> : editar ? <Catalogos key={empleado.id} /> : asistencias_admin ? <AsistenciasAdmin key={empleado.id} /> : <View style={styles.placeholder}>
+    </View> : editar ? <Catalogos key={empleado.id} /> : asistencias_admin ? <AsistenciasAdmin key={empleado.id} />
+      : asistencia_personal ? <AsistenciasEmpleado key={empleado.id} /> : seccion === 'solicitudes' ?
+        <Justificaciones key={`${empleado.id}-${justificar_falta ? fecha_falta : 'lista'}`} fecha={justificar_falta ? fecha_falta : undefined} />
+        : <View style={styles.placeholder}>
       <View style={styles.placeholderIcon}><Text style={styles.symbol}>{opcion.simbolo}</Text></View>
       <Text style={styles.emptyTitle}>{opcion.titulo}</Text>
       <Text style={styles.emptyText}>Próximamente encontrarás aquí las opciones de esta sección.</Text>
     </View>}
-    {inicio ? <BiometricSettings /> : null}
+    {inicio && <>
+      <View style={styles.asistencia}>
+        <Text accessibilityRole="header" style={styles.emptyTitle}>Asistencia personal</Text>
+        <Text style={styles.value}>Selecciona una falta para abrir su justificación.</Text>
+        <AsistenciasEmpleado key={empleado.id} />
+      </View>
+      <BiometricSettings />
+    </>}
   </View>;
 }
 const styles = StyleSheet.create({
@@ -65,7 +85,6 @@ const styles = StyleSheet.create({
   initials: { fontSize: 26, color: '#2563eb', fontWeight: '700' },
   identity: { flex: 1, minWidth: 150 },
   androidIdentity: { minWidth: 0 },
-  greeting: { fontSize: 9, fontWeight: '700', color: '#718096', letterSpacing: 1.4 },
   name: { fontSize: 25, fontWeight: '700', color: '#142745', marginVertical: 10 },
   role: { flexDirection: 'row', gap: 7, alignItems: 'center', alignSelf: 'flex-start', backgroundColor: '#edf4ff', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 20 },
   dot: { height: 5, width: 5, borderRadius: 3, backgroundColor: '#2563eb' },
@@ -74,6 +93,7 @@ const styles = StyleSheet.create({
   detail: { minWidth: 140, flexShrink: 1 },
   label: { color: '#7c8ca4', fontSize: 9, fontWeight: '600', letterSpacing: 1.2, marginBottom: 9 },
   value: { color: '#33435c', fontSize: 14, lineHeight: 22 },
+  asistencia: { marginTop: 26, gap: 8 },
   placeholder: { alignItems: 'center', paddingHorizontal: 28, paddingVertical: 64, backgroundColor: '#fff', borderRadius: 24, borderWidth: 1, borderColor: '#e3eafa' },
   placeholderIcon: { height: 60, width: 60, backgroundColor: '#edf4ff', borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
   symbol: { fontSize: 28, color: '#2563eb' },

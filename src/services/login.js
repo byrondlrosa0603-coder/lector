@@ -81,13 +81,19 @@ export async function solicitar_catalogo(body, token, signal) {
     if (data?.ok === false) throw new Error('Supabase rechazó esta sesión. Vuelve a iniciar sesión e inténtalo de nuevo.');
     throw new Error('Supabase rechazó la solicitud. Revisa la clave pública y Verify JWT en gestionar-catalogos.');
   }
-  if (response.status === 403) throw new Error('Se requiere el rol administrativo para consultar esta sección.');
+  if (response.status === 403 && body.accion === 'calendario_empleado') {
+    if (data?.error === 'Se requiere el rol administrativo' || data?.error === 'Se requiere el rol de empleado') {
+      throw new Error('Actualiza gestionar-catalogos en Supabase para habilitar el calendario.');
+    }
+    throw new Error('Tu cuenta no tiene acceso a este calendario.');
+  }
+  if (response.status === 403) throw new Error(data?.error || 'Se requiere el rol administrativo para consultar esta sección.');
   if (response.status === 404 && data?.ok !== false) {
     throw new Error('No se encontró gestionar-catalogos en el proyecto de Supabase del login.');
   }
-  if ((data?.error === 'Acción inválida' && (body.accion === 'crear' || body.accion === 'borrar')) ||
-      (body.accion === 'listar_asistencias' && data?.error === 'Catálogo inválido')) {
-    throw new Error('Actualiza el código de gestionar-catalogos en Supabase para habilitar esta acción.');
+  if (response.status === 400 && (data?.error === 'Acción inválida' ||
+      (body.catalogo === undefined && data?.error === 'Catálogo inválido'))) {
+    throw new Error('La función gestionar-catalogos de Supabase no reconoce esta acción. Despliega su versión actual y vuelve a intentarlo.');
   }
   if (!response.ok) {
     if (body.accion === 'crear' && response.status >= 500 && data?.ok !== false) throw creacion_sin_confirmar();
@@ -97,7 +103,23 @@ export async function solicitar_catalogo(body, token, signal) {
     if (body.accion === 'crear') throw creacion_sin_confirmar();
     throw new Error('El servidor devolvió una respuesta inesperada.');
   }
-  if (body.accion === 'listar_asistencias') {
+  if (body.accion === 'listar_justificaciones') {
+    if (!Array.isArray(data.registros) || (data.siguiente !== null && !Number.isInteger(data.siguiente))) {
+      throw new Error('La lista de justificaciones tiene un formato inesperado.');
+    }
+  } else if (['solicitar_justificacion', 'resolver_justificacion'].includes(body.accion)) {
+    if (!Number.isInteger(data.id)) throw new Error('Actualiza la lista para confirmar la operación.');
+  } else if (body.accion === 'calendario_empleado') {
+    if (typeof data.mes !== 'string' || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(data.mes) ||
+        typeof data.hoy !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.hoy) ||
+        typeof data.zona_horaria !== 'string' || !Array.isArray(data.dias) ||
+        data.dias.length < 28 || data.dias.length > 31 ||
+        !data.dias.every((dia, indice) => dia?.fecha === `${data.mes}-${String(indice + 1).padStart(2, '0')}` &&
+          typeof dia.estado === 'string' && Array.isArray(dia.marcaciones) && dia.marcaciones.every(marca =>
+            ['entrada', 'salida'].includes(marca?.tipo) && Number.isFinite(Date.parse(marca.fecha_hora))))) {
+      throw new Error('El servidor devolvió un calendario con un formato inesperado.');
+    }
+  } else if (body.accion === 'listar_asistencias') {
     const es_instante = (valor) => typeof valor === 'string' && Number.isFinite(Date.parse(valor));
     if (!Array.isArray(data.registros) || typeof data.zona_horaria !== 'string' ||
         !data.registros.every(registro => Number.isInteger(registro?.id) &&

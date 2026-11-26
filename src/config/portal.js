@@ -7,7 +7,8 @@ export function opciones_portal(rol) {
   if (rol === 'administrativo') return [
     inicio,
     { ruta: 'editar', titulo: 'Editar', simbolo: '✎' },
-    asistencia, solicitudes,
+    asistencia,
+    solicitudes,
     { ruta: 'servicios', titulo: 'Servicios', simbolo: '◇' },
   ];
   return rol === 'empleado' ? [inicio, asistencia, solicitudes] : [];

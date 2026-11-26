@@ -59,7 +59,8 @@ export default function PortalShell({ children }) {
           </Pressable>
         </View>
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-        <ScrollView style={styles.content} contentContainerStyle={[styles.contentInner, wide && styles.desktopContent, android && styles.androidContent]}>{children}</ScrollView>
+        <ScrollView style={styles.content} contentContainerStyle={[styles.contentInner, wide && styles.desktopContent, android && styles.androidContent]}
+          keyboardShouldPersistTaps="handled">{children}</ScrollView>
       </View>
     </View>
     {android ? <PortalBottomMenu opciones={opciones} pathname={pathname} mostrar_etiquetas={mostrar_etiquetas} /> : null}

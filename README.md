@@ -90,13 +90,19 @@ La hora de la marcación es la de recepción en PostgreSQL. Cada marcación se e
 
 Aplica [consulta-asistencias.sql](supabase/consulta-asistencias.sql) en Supabase y actualiza [gestionar-catalogos](supabase/functions/gestionar-catalogos/index.ts). Entra con una cuenta administrativa y abre **Asistencia** para buscar por nombre, número de empleado o fecha. La consulta usa la misma zona horaria que el registro de marcaciones.
 
-## Detectar faltas al cierre del turno
+## Calendario de asistencia del empleado
 
-1. Ejecuta la versión actualizada de [registro-asistencia.sql](supabase/registro-asistencia.sql) y luego [detectar-faltas.sql](supabase/detectar-faltas.sql). La revisión empieza con los cierres posteriores a la instalación del segundo archivo.
-2. Despliega [detectar-faltas](supabase/functions/detectar-faltas/index.ts) con `supabase functions deploy detectar-faltas --no-verify-jwt`. Define `ASISTENCIA_CRON_SECRET` en los secretos de Edge Functions con un valor aleatorio de al menos 32 caracteres. Puedes generarlo con `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
-3. Habilita Supabase Cron y `pg_net`. En Vault, guarda la URL HTTPS del proyecto como `asistencia_project_url` y el mismo valor de `ASISTENCIA_CRON_SECRET` como `asistencia_cron_secret`. Ejecuta [cron-detectar-faltas.sql](supabase/cron-detectar-faltas.sql) para revisar los cierres cada cinco minutos.
+1. Aplica [calendario-asistencia-empleado.sql](supabase/calendario-asistencia-empleado.sql) después de [fecha-alta-empleado.sql](supabase/fecha-alta-empleado.sql). El script instala la función de horarios y conserva las marcaciones guardadas.
+2. Aplica [justificaciones-falta.sql](supabase/justificaciones-falta.sql) para que el calendario pueda consultar el estado de cada solicitud. Actualiza la función `gestionar-catalogos` con `supabase functions deploy gestionar-catalogos --no-verify-jwt` en el proyecto vinculado. La función usa el token de la aplicación para identificar al empleado.
+3. En el portal administrativo, confirma la fecha de alta desde **Editar → Empleados**. Con una cuenta de empleado, abre **Asistencia** y selecciona un día para ver su estado y marcaciones.
 
-La revisión usa la zona horaria y el horario vigente de cada empleado activo. Una jornada de viernes puede terminar el sábado. Una entrada sin salida o una salida sin entrada genera una marcación incompleta al cerrar el periodo. Las faltas se evalúan al terminar la jornada completa y las incidencias se guardan como pendientes en `public.incidencia`. Las marcaciones manuales de prueba quedan fuera de la revisión.
+El calendario calcula las faltas al consultar el mes, a partir de la fecha de alta y del horario asignado. Las jornadas nocturnas se muestran en el día en que empezaron. Las marcaciones válidas con fecha manual o con hora del servidor cuentan igual en el calendario. Si el job `detectar-faltas-asistencia` se activó con el flujo anterior, desactívalo en Supabase Cron al pasar al cálculo en la consulta.
+
+## Justificar una falta
+
+Con el calendario ya instalado, aplica [justificaciones-falta.sql](supabase/justificaciones-falta.sql) y luego despliega la versión actual de [gestionar-catalogos](supabase/functions/gestionar-catalogos/index.ts) en el mismo proyecto.
+
+En **Inicio**, selecciona una falta, abre **Solicitar justificación**, escribe el motivo y envía la solicitud. **Solicitudes** muestra el estado de tus envíos. Un administrativo puede abrir **Por revisar** y aprobar o rechazar solicitudes de otras cuentas. La base guarda el revisor y la fecha de resolución. Las faltas aprobadas aparecen como **Falta justificada** en el calendario.
 
 ## Conectar otro proyecto Supabase
 
