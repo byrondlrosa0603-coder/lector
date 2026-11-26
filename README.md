@@ -104,6 +104,10 @@ Con el calendario ya instalado, aplica [justificaciones-falta.sql](supabase/just
 
 En **Inicio**, selecciona una falta, abre **Solicitar justificación**, escribe el motivo y envía la solicitud. **Solicitudes** muestra el estado de tus envíos. Un administrativo puede abrir **Por revisar** y aprobar o rechazar solicitudes de otras cuentas. La base guarda el revisor y la fecha de resolución. Las faltas aprobadas aparecen como **Falta justificada** en el calendario.
 
+## Borrar un empleado
+
+Aplica [borrar-empleado.sql](supabase/borrar-empleado.sql) una vez en el proyecto Supabase. En **Editar → Empleados**, selecciona **Borrar** y confirma la cuenta por nombre e ID. El borrado incluye las marcaciones, incidencias, solicitudes propias, credenciales de huella, sesiones y registros de puerta y servicios de esa cuenta en Supabase. Las revisiones de otras personas conservan el ID histórico del administrador. La operación completa se revierte si algún vínculo impide terminarla.
+
 ## Conectar otro proyecto Supabase
 
 Si vas a usar otro proyecto Supabase, actualiza `LOGIN_URL` con la URL completa de `login-empleado` y `PUBLIC_API_KEY` con la clave pública de ese proyecto en [src/config/login.js](src/config/login.js). En el sketch Wi-Fi actualiza también `URL_ASISTENCIA` y `API_PUBLICA` para asistencia.

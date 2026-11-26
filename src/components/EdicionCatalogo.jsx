@@ -120,6 +120,7 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
           <Text accessibilityRole="header" style={styles.title}>{titulo}</Text>
           {borrar ? <Text style={styles.help}>
             ¿Quieres borrar «{nombre_registro}» (#{registro.id})? Esta acción es permanente.
+            {catalogo === 'empleados' && ' También se eliminarán sus asistencias, incidencias, solicitudes, huellas, sesiones y registros de puerta y servicios.'}
           </Text> : null}
           {!borrar && catalogo === 'horarios' ? <Text style={styles.help}>
             Usa horas en formato de 24 horas. Para un solo periodo, deja vacías ambas horas del segundo.

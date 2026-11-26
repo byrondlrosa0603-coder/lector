@@ -284,7 +284,7 @@ Deno.serve(async (request) => {
       const { error: error_borrar } = await db.from(tabla).delete().eq('id', id_registro);
       if (error_borrar?.code === '23503') {
         return error(catalogo === 'empleados'
-          ? 'El empleado tiene registros vinculados. Puedes desactivarlo desde Editar.'
+          ? 'Un vínculo impidió el borrado. Comprueba que se aplicó borrar-empleado.sql en Supabase.'
           : 'Hay empleados asignados a este registro. Reasígnalos antes de borrarlo.', 409);
       }
       if (error_borrar?.code === '42501') return error('Falta el permiso DELETE para service_role en Supabase', 500);
