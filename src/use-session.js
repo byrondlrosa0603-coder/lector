@@ -23,6 +23,7 @@ function useSessionState() {
   const [persistente, set_persistente] = useState(false);
   const [bloqueada, set_bloqueada] = useState(false);
   const [capacidad, set_capacidad] = useState({ disponible: false, motivo: 'Comprobando compatibilidad…' });
+  const [borradorJustificacion, setBorradorJustificacion] = useState(null);
   const busy = useRef(false);
   const token_ref = useRef(null);
   const enabled = useRef(false);
@@ -79,6 +80,7 @@ function useSessionState() {
       programar_expiracion(hasta);
     }
     token_ref.current = session.token;
+    setBorradorJustificacion(borrador => borrador?.idEmpleado === session.empleado.id ? borrador : null);
     set_empleado(session.empleado);
     set_bloqueada(false);
     set_session_error('');
@@ -93,6 +95,7 @@ function useSessionState() {
     set_biometria(false);
     set_bloqueada(false);
     set_empleado(null);
+    setBorradorJustificacion(null);
   }
   const restaurar = useCallback(async () => {
     if (busy.current) return;
@@ -118,6 +121,7 @@ function useSessionState() {
         mantener_ref.current = false;
         set_persistente(false);
         set_empleado(null);
+        setBorradorJustificacion(null);
         return;
       }
       if (es_web && token !== token_ref.current) {
@@ -327,5 +331,7 @@ function useSessionState() {
     }
   }
   const usar_password = () => set_session_error('');
-  return { empleado, checking, session_error, restaurar, entrar, salir, bloqueada, biometria, capacidad, desbloquear, cambiar_biometria, usar_password, persistente, acceso_huella, entrar_con_huella, quitar_acceso_huella, gestionar_catalogo, gestionar_huellas };
+  const borradorDeLaCuenta = borradorJustificacion?.idEmpleado === empleado?.id ? borradorJustificacion : null;
+  return { empleado, checking, session_error, restaurar, entrar, salir, bloqueada, biometria, capacidad, desbloquear, cambiar_biometria, usar_password, persistente, acceso_huella, entrar_con_huella, quitar_acceso_huella, gestionar_catalogo, gestionar_huellas,
+    borradorJustificacion: borradorDeLaCuenta, setBorradorJustificacion };
 }

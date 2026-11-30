@@ -1,4 +1,4 @@
-import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -34,6 +34,47 @@ function fecha_iso(valor: unknown) {
   if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor) || valor.startsWith('0000')) return undefined;
   const dia = new Date(valor);
   if (Number.isFinite(dia.getTime()) && dia.toISOString().slice(0, 10) === valor) return valor;
+}
+
+const bucketFotos = 'justificaciones-fotos';
+const maxFotoBytes = 3 * 1024 * 1024;
+const firmaJpeg = [0xff, 0xd8, 0xff];
+const firmaPng = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+async function borrarFotosResueltas(db: SupabaseClient, folio?: number) {
+  try {
+    const consulta = db.from('fotos_justificaciones_por_borrar').select('id_justificacion,foto_ruta');
+    const { data: fotos, error: falloConsulta } = await (folio === undefined
+      ? consulta.order('id_justificacion').limit(25) : consulta.eq('id_justificacion', folio));
+    if (falloConsulta) throw falloConsulta;
+    if (!fotos?.length) return;
+
+    const { error: falloStorage } = await db.storage.from(bucketFotos).remove(fotos.map(foto => foto.foto_ruta));
+    if (falloStorage) throw falloStorage;
+
+    const { error: falloCola } = await db.from('fotos_justificaciones_por_borrar')
+      .delete().in('id_justificacion', fotos.map(foto => foto.id_justificacion));
+    if (falloCola) throw falloCola;
+  } catch {
+    // La cola conserva la ruta hasta que Storage confirme el borrado.
+    console.warn('Quedaron fotos de justificaciones pendientes de borrar.');
+  }
+}
+
+function leerFoto(foto: unknown) {
+  if (typeof foto !== 'string' || !foto || foto.length > Math.ceil(maxFotoBytes / 3) * 4 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(foto)) return null;
+  try {
+    const contenido = atob(foto);
+    if (contenido.length > maxFotoBytes) return null;
+    const bytes = new Uint8Array(contenido.length);
+    for (let i = 0; i < contenido.length; i++) bytes[i] = contenido.charCodeAt(i);
+    if (firmaJpeg.every((byte, i) => byte === bytes[i])) return { bytes, extension: 'jpg', mime: 'image/jpeg' };
+    if (firmaPng.every((byte, i) => byte === bytes[i])) return { bytes, extension: 'png', mime: 'image/png' };
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 const nombre: Validador = (valor) => texto(valor, 100);
@@ -135,6 +176,24 @@ Deno.serve(async (request) => {
     if (!es_objeto(body)) return error('Se requiere un objeto JSON', 400);
     const { accion, catalogo } = body;
 
+    if (accion === 'detalle_justificacion') {
+      if (!es_id(body.id)) return error('Solicitud inválida.', 400);
+      const { data, error: fallo } = await db.rpc('detalle_justificacion_falta', {
+        p_actor: sesion.id_empleado, p_id: body.id,
+        p_zona: Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City',
+      });
+      if (fallo?.code === 'PGRST202') return error('Aplica detalle-justificacion.sql en Supabase.', 500);
+      if (fallo) return error('No se pudo consultar el detalle de la justificación.', 500);
+      if (!data) return error('Solicitud no disponible para esta cuenta.', 404);
+      // Solo se firma la ruta que pertenece a una solicitud a la que el actor tiene acceso.
+      const { data: adjunto, error: falloAdjunto } = await db.from('justificacion')
+        .select('foto_ruta').eq('id', body.id).eq('id_empleado', data.persona.id).maybeSingle();
+      if (falloAdjunto) return responder({ ok: true, detalle: { ...data, foto_error: true } });
+      if (!adjunto?.foto_ruta) return responder({ ok: true, detalle: data });
+      const { data: enlace, error: falloEnlace } = await db.storage.from(bucketFotos).createSignedUrl(adjunto.foto_ruta, 300);
+      return responder({ ok: true, detalle: { ...data, foto_url: enlace?.signedUrl, foto_error: !!falloEnlace } });
+    }
+
     if (accion === 'listar_justificaciones') {
       const revision = body.vista === 'revision';
       if (!revision && body.vista !== 'propias') return error('Vista inválida', 400);
@@ -150,27 +209,46 @@ Deno.serve(async (request) => {
       if (es_id(body.antes_de)) consulta = consulta.lt('id', body.antes_de);
       const { data, error: fallo } = await consulta;
       if (fallo || !data) return error('No se pudieron consultar las justificaciones. Verifica que se aplicó justificaciones-falta.sql.', 500);
+      if (revision && body.antes_de === undefined) await borrarFotosResueltas(db);
       return responder({ ok: true, registros: data.slice(0, 25), siguiente: data.length > 25 ? data[24].id : null });
     }
 
-    if (accion === 'solicitar_justificacion' || accion === 'resolver_justificacion') {
+    if (accion === 'solicitar_justificacion' || accion === 'solicitar_justificacion_con_foto' || accion === 'resolver_justificacion') {
       const actor = sesion.id_empleado;
       let operacion;
-      if (accion === 'solicitar_justificacion') {
+      let rutaFoto: string | undefined;
+      if (accion !== 'resolver_justificacion') {
         const fecha = fecha_iso(body.fecha);
         const motivo = texto(body.motivo, 500);
         if (!fecha || !motivo) return error('Indica la fecha y un motivo de hasta 500 caracteres.', 400);
-        operacion = db.rpc('solicitar_justificacion_falta', { p_actor: actor, p_fecha: fecha, p_motivo: motivo,
-          p_zona: Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City' });
+        const datos = { p_actor: actor, p_fecha: fecha, p_motivo: motivo,
+          p_zona: Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City' };
+        if (accion === 'solicitar_justificacion_con_foto') {
+          const foto = leerFoto(body.foto);
+          if (!foto) return error('Adjunta una foto JPG o PNG de hasta 3 MB.', 400);
+          rutaFoto = `${actor}/${crypto.randomUUID()}.${foto.extension}`;
+          const { error: falloFoto } = await db.storage.from(bucketFotos).upload(rutaFoto, foto.bytes.buffer,
+            { contentType: foto.mime, cacheControl: '0', upsert: false });
+          if (falloFoto) return error('No se pudo guardar la foto. Vuelve a intentarlo.', 502);
+          operacion = db.rpc('solicitar_justificacion_falta_con_foto', { ...datos, p_foto_ruta: rutaFoto });
+        } else {
+          operacion = db.rpc('solicitar_justificacion_falta', datos);
+        }
       } else {
         if (empleado.rol !== 'administrativo') return error('Se requiere el rol administrativo', 403);
         if (!es_id(body.id) || (body.estado !== 'aprobada' && body.estado !== 'rechazada')) return error('Resolución inválida', 400);
         operacion = db.rpc('resolver_justificacion_falta', { p_actor: actor, p_id: body.id, p_estado: body.estado });
       }
       const { data: id, error: fallo } = await operacion;
-      if (fallo && ['PT400','PT403','PT404','PT409'].includes(fallo.code)) return error(fallo.message, Number(fallo.code.slice(2)));
-      if (fallo?.code === 'PGRST202') return error('Aplica justificaciones-falta.sql en Supabase.', 500);
+      const rechazoConfirmado = fallo && ['PT400', 'PT403', 'PT404', 'PT409'].includes(fallo.code);
+      if (rutaFoto && (rechazoConfirmado || fallo?.code === 'PGRST202')) {
+        await db.storage.from(bucketFotos).remove([rutaFoto]);
+      }
+      if (rechazoConfirmado) return error(fallo.message, Number(fallo.code.slice(2)));
+      if (fallo?.code === 'PGRST202') return error(rutaFoto
+        ? 'Aplica foto-justificacion.sql en Supabase.' : 'Aplica justificaciones-falta.sql en Supabase.', 500);
       if (fallo || !id) return error('No se pudo confirmar la operación. Actualiza tus solicitudes.', 500);
+      if (accion === 'resolver_justificacion') await borrarFotosResueltas(db, id);
       return responder({ ok: true, id });
     }
 

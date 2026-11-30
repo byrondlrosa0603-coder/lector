@@ -65,7 +65,9 @@ test('session: locked startup, cancellation, unlock, stale restore cannot bypass
   let cursor = 0, first = true, listener, platformState = 'active';
   const react = {
     createContext: () => ({ Provider: 'provider' }),
-    useState: initial => { const index = cursor++; if (first) slots[index] = initial; return [slots[index], value => { slots[index] = value; }]; },
+    useState: initial => { const index = cursor++; if (first) slots[index] = initial; return [slots[index], value => {
+      slots[index] = typeof value === 'function' ? value(slots[index]) : value;
+    }]; },
     useRef: initial => { const index = cursor++; if (first) slots[index] = { current: initial }; return slots[index]; },
     useCallback: fn => fn,
     useEffect: fn => { if (first) effects.push(fn); },
@@ -115,6 +117,8 @@ test('session: locked startup, cancellation, unlock, stale restore cannot bypass
   cancel = false;
   await render().desbloquear();
   assert.equal(render().empleado.id, 1);
+  const borrador = { idEmpleado: 1, fecha: '2026-11-19', motivo: 'Prueba', retomar: true };
+  render().setBorradorJustificacion(borrador);
   let finish;
   validate = () => new Promise(resolve => { finish = resolve; });
   listener('active'); await flush();
@@ -123,8 +127,10 @@ test('session: locked startup, cancellation, unlock, stale restore cannot bypass
   finish(session); await flush();
   assert.equal(render().empleado, null);
   assert.equal(render().bloqueada, true);
+  assert.equal(render().borradorJustificacion, null);
   await render().entrar('1', 'password');
   assert.equal(render().empleado.id, 1);
+  assert.equal(render().borradorJustificacion, borrador);
   assert.equal(render().biometria, false);
   assert.equal(render().persistente, false);
   assert.equal(savedToken, null);
@@ -193,10 +199,12 @@ test('session: locked startup, cancellation, unlock, stale restore cannot bypass
   };
   let avisos = 0;
   const confirmar = respuesta => async () => { avisos++; return respuesta; };
+  render().setBorradorJustificacion(borrador);
   await render().entrar('2', 'otra-password', false, false, confirmar(true));
   assert.equal(render().empleado.id, 2);
   assert.equal(credenciales.id, 1);
   assert.equal(avisos, 0);
+  assert.equal(render().borradorJustificacion, null);
   await render().salir();
   await render().entrar('2', 'otra-password', false, true, confirmar(false));
   assert.equal(render().empleado.id, 2);

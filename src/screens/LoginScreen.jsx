@@ -29,7 +29,7 @@ export default function LoginScreen() {
   const [loading, set_loading] = useState(false);
   const [error, set_error] = useState('');
   const { empleado, checking, session_error, restaurar, entrar, bloqueada, biometria, desbloquear, usar_password,
-    capacidad, acceso_huella, entrar_con_huella, quitar_acceso_huella } = useSession();
+    capacidad, acceso_huella, entrar_con_huella, quitar_acceso_huella, borradorJustificacion } = useSession();
   const es_android = Platform.OS === 'android';
   const password_ref = useRef(null);
   const pending = useRef(false);
@@ -57,7 +57,12 @@ export default function LoginScreen() {
   }
 
   if (Platform.OS === 'web' && checking) return <SessionLoading />;
-  if (empleado && !checking && !session_error) return <Redirect href="/inicio" />;
+  if (empleado && !checking && !session_error) {
+    const reabrir = borradorJustificacion?.idEmpleado === empleado.id && borradorJustificacion.retomar;
+    return <Redirect href={reabrir
+      ? { pathname: '/solicitudes', params: { fecha_falta: borradorJustificacion.fecha } }
+      : '/inicio'} />;
+  }
 
   async function gestionar_huella(accion) {
     if (pending.current) return;

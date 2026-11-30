@@ -100,9 +100,11 @@ El calendario calcula las faltas al consultar el mes, a partir de la fecha de al
 
 ## Justificar una falta
 
-Con el calendario ya instalado, aplica [justificaciones-falta.sql](supabase/justificaciones-falta.sql) y luego despliega la versión actual de [gestionar-catalogos](supabase/functions/gestionar-catalogos/index.ts) en el mismo proyecto.
+Con el calendario ya instalado, aplica [justificaciones-falta.sql](supabase/justificaciones-falta.sql), [detalle-justificacion.sql](supabase/detalle-justificacion.sql), [foto-justificacion.sql](supabase/foto-justificacion.sql) y [borrar-fotos-justificaciones.sql](supabase/borrar-fotos-justificaciones.sql), en ese orden. Después despliega la versión actual de [gestionar-catalogos](supabase/functions/gestionar-catalogos/index.ts) en el mismo proyecto.
 
-En **Inicio**, selecciona una falta, abre **Solicitar justificación**, escribe el motivo y envía la solicitud. **Solicitudes** muestra el estado de tus envíos. Un administrativo puede abrir **Por revisar** y aprobar o rechazar solicitudes de otras cuentas. La base guarda el revisor y la fecha de resolución. Las faltas aprobadas aparecen como **Falta justificada** en el calendario.
+El formulario admite una foto opcional en JPG o PNG de hasta 3 MB. La ficha que se abre con **+** muestra la imagen con un enlace temporal del bucket privado. Después de guardar una aprobación o rechazo, la función borra la foto de Storage. Si el borrado falla, lo reintenta al abrir o actualizar **Por revisar**.
+
+En **Inicio**, selecciona una falta, abre **Solicitar justificación**, escribe el motivo y envía la solicitud. **Mis solicitudes** muestra el estado de tus envíos. En **Por revisar**, el botón **+** abre la ficha con los totales de faltas y solicitudes de la semana, el mes y el año de la falta seleccionada. Un administrativo puede resolver solicitudes ajenas desde esa ficha. La base guarda el revisor y la fecha de resolución. Las faltas aprobadas aparecen como **Falta justificada** en el calendario.
 
 ## Borrar un empleado
 

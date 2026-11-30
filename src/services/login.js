@@ -103,11 +103,17 @@ export async function solicitar_catalogo(body, token, signal) {
     if (body.accion === 'crear') throw creacion_sin_confirmar();
     throw new Error('El servidor devolvió una respuesta inesperada.');
   }
-  if (body.accion === 'listar_justificaciones') {
+  if (body.accion === 'detalle_justificacion') {
+    const detalle = data.detalle;
+    if (detalle?.id !== body.id || !Number.isInteger(detalle?.persona?.id) ||
+        !Array.isArray(detalle.resumen) || detalle.resumen.length !== 3) {
+      throw new Error('El detalle de la justificación tiene un formato inesperado.');
+    }
+  } else if (body.accion === 'listar_justificaciones') {
     if (!Array.isArray(data.registros) || (data.siguiente !== null && !Number.isInteger(data.siguiente))) {
       throw new Error('La lista de justificaciones tiene un formato inesperado.');
     }
-  } else if (['solicitar_justificacion', 'resolver_justificacion'].includes(body.accion)) {
+  } else if (['solicitar_justificacion', 'solicitar_justificacion_con_foto', 'resolver_justificacion'].includes(body.accion)) {
     if (!Number.isInteger(data.id)) throw new Error('Actualiza la lista para confirmar la operación.');
   } else if (body.accion === 'calendario_empleado') {
     if (typeof data.mes !== 'string' || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(data.mes) ||

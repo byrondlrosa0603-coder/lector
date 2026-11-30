@@ -22,6 +22,9 @@ constexpr char CLAVE_LECTOR[] = "d79aea4b37a94cd8bea5883ecaf04ec5d916f5e164bd46d
 constexpr int PIN_RX_AS608 = 16;
 constexpr int PIN_TX_AS608 = 17;
 constexpr unsigned long BAUD_AS608 = 57600;
+constexpr int PIN_LED_VERDE = 18;
+constexpr int PIN_LED_ROJO = 19;
+constexpr uint32_t DURACION_LED_MS = 1500;
 
 // HTTPS del proyecto. La autenticación privada usa la clave individual del lector.
 constexpr char URL_ASISTENCIA[] = "https://yoimzmmxvttomyeixjmn.supabase.co/functions/v1/registrar-asistencia";
@@ -332,6 +335,9 @@ class RegistroWifi {
   String idSolicitud, nonce, resultado;
   uint32_t venceNonce = 0, plazo = 0, siguienteVerificacion = 0;
   bool listo = false, ipMostrada = false, confirmada = false;
+  bool errorCapturaIndicado = false;
+  int ledActivo = -1;
+  uint32_t inicioLed = 0;
   const char* errorLocal = nullptr;
   uint8_t claveOrden[32], claveResultado[32], hashLector[32];
   uint8_t plantilla[SensorHuellas::TAMANO_MAXIMO];
@@ -353,6 +359,21 @@ class RegistroWifi {
   char ultimaLectura = '\0';
   char teclaEstable = '\0';
   uint32_t cambioLectura = 0;
+
+  void indicarResultado(bool correcto) {
+    digitalWrite(PIN_LED_VERDE, LOW);
+    digitalWrite(PIN_LED_ROJO, LOW);
+    ledActivo = correcto ? PIN_LED_VERDE : PIN_LED_ROJO;
+    digitalWrite(ledActivo, HIGH);
+    inicioLed = millis();
+  }
+
+  void atenderLed() {
+    if (ledActivo >= 0 && millis() - inicioLed >= DURACION_LED_MS) {
+      digitalWrite(ledActivo, LOW);
+      ledActivo = -1;
+    }
+  }
 
   const char* nombreModo() const {
     switch (modo) {
@@ -488,6 +509,8 @@ class RegistroWifi {
       }
       Serial.printf("Marcación sin confirmar. Solicitud %s.\n", idMarca.c_str());
     }
+    // El envío solo se inicia después de confirmar la coincidencia de la huella.
+    indicarResultado(true);
     cancelarCaptura();
     cuerpoMarca = "";
     idMarca = "";
@@ -582,6 +605,7 @@ class RegistroWifi {
       return;
     }
     if (tipoMarca && millis() - inicioEspera >= 30000) {
+      indicarResultado(false);
       cancelarCaptura();
       Serial.println("Tiempo agotado. Selecciona el tipo de marcación para intentarlo de nuevo.");
     }
@@ -593,6 +617,7 @@ class RegistroWifi {
     exigirRetiro = true;
     const uint8_t codigo = imagen == FINGERPRINT_OK ? sensor.prepararComparacion() : imagen;
     if (codigo != FINGERPRINT_OK) {
+      indicarResultado(false);
       Serial.printf("Lectura fallida en el AS608 (0x%02X). Retira el dedo.\n", static_cast<unsigned>(codigo));
       return;
     }
@@ -601,6 +626,7 @@ class RegistroWifi {
     const bool encontrada = buscarPlantillaSupabase(coincidencia);
     memset(plantilla, 0, sizeof(plantilla));
     if (!encontrada) {
+      indicarResultado(false);
       cancelarCaptura();
       mostrarModo();
       return;
@@ -940,6 +966,7 @@ class RegistroWifi {
     anterior = anteriorOrden;
     nonce = "";
     idSolicitud = id;
+    errorCapturaIndicado = false;
     plazo = millis() + vigencia;
     fase = Fase::Programada;
     responderEstado("capturando", 202);
@@ -1006,7 +1033,11 @@ class RegistroWifi {
     } else {
       const auto ocupacion = sensor.consultarPosicion(registro.posicion);
       if (fase == Fase::Recuperar && ocupacion == SensorHuellas::Ocupacion::Libre &&
-          sellarResultado("captura_fallida", 0)) errorLocal = nullptr;
+          sellarResultado("captura_fallida", 0)) {
+        errorLocal = nullptr;
+        indicarResultado(false);
+        errorCapturaIndicado = true;
+      }
     }
   }
 
@@ -1053,6 +1084,8 @@ class RegistroWifi {
       }
     }
     Serial.println(confirmada ? "Cambio de huella sincronizado con Supabase." : "Solicitud cerrada.");
+    if (operacion != Operacion::Borrar && registro.version != REGISTRO_BORRADO &&
+        (confirmada || !errorCapturaIndicado)) indicarResultado(confirmada);
     registro = RegistroLocal{};
     idSolicitud = "";
     resultado = "";
@@ -1070,6 +1103,10 @@ public:
 
   void iniciar() {
     Serial.begin(115200);
+    pinMode(PIN_LED_VERDE, OUTPUT);
+    pinMode(PIN_LED_ROJO, OUTPUT);
+    digitalWrite(PIN_LED_VERDE, LOW);
+    digitalWrite(PIN_LED_ROJO, LOW);
     if (strlen(CLAVE_LECTOR) != 64 || strspn(CLAVE_LECTOR, "0123456789abcdef") != 64 ||
         strcmp(WIFI_SSID, "NOMBRE_DE_TU_WIFI") == 0 || !strlen(WIFI_SSID)) {
       Serial.println("Completa el Wi-Fi y CLAVE_LECTOR al inicio del sketch.");
@@ -1111,6 +1148,7 @@ public:
   }
 
   void atender() {
+    atenderLed();
     if (!listo) { delay(1000); return; }
     atenderTeclado();
     const bool wifiConectado = WiFi.status() == WL_CONNECTED;
@@ -1128,6 +1166,10 @@ public:
       fase = Fase::Capturando;
       Serial.println("Solicitud recibida.");
       if (const char* motivo = capturar()) {
+        if (operacion != Operacion::Borrar) {
+          indicarResultado(false);
+          errorCapturaIndicado = true;
+        }
         if (!sellarResultado(motivo, 0)) {
           fase = Fase::Resultado;
           errorLocal = "El lector no pudo preparar el resultado cifrado.";

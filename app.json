@@ -24,6 +24,11 @@
     "plugins": [
       ["expo-secure-store", { "faceIDPermission": "Permite que Lector proteja tu sesión con la biometría del dispositivo." }],
       ["expo-local-authentication", { "faceIDPermission": "Permite que Lector desbloquee tu sesión con la biometría del dispositivo." }],
+      ["expo-image-picker", {
+        "photosPermission": "Permite que Lector adjunte la foto que elijas a una justificación.",
+        "cameraPermission": false,
+        "microphonePermission": false
+      }],
       "expo-router"
     ]
   }
