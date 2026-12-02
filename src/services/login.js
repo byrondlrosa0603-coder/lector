@@ -68,6 +68,17 @@ async function solicitar(accion, body = {}, token) {
   return { empleado: data.empleado, token: data.session?.token ?? token, expires_at };
 }
 
+export function es_fecha_iso(valor) {
+  return typeof valor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(valor) && !valor.startsWith('0000') &&
+    Number.isFinite(Date.parse(valor)) && new Date(valor).toISOString().slice(0, 10) === valor;
+}
+
+function es_detalle_consumo(registro) {
+  return Number.isInteger(registro?.id) && typeof registro.nombre_servicio === 'string' &&
+    (registro.hora === null || typeof registro.hora === 'string') &&
+    (registro.precio_aplicado === null || Number.isFinite(registro.precio_aplicado));
+}
+
 export async function solicitar_catalogo(body, token, signal) {
   let resultado;
   try {
@@ -119,11 +130,26 @@ export async function solicitar_catalogo(body, token, signal) {
     if (typeof data.mes !== 'string' || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(data.mes) ||
         typeof data.hoy !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.hoy) ||
         typeof data.zona_horaria !== 'string' || !Array.isArray(data.dias) ||
+        (data.error_consumos !== undefined && typeof data.error_consumos !== 'string') ||
         data.dias.length < 28 || data.dias.length > 31 ||
         !data.dias.every((dia, indice) => dia?.fecha === `${data.mes}-${String(indice + 1).padStart(2, '0')}` &&
-          typeof dia.estado === 'string' && Array.isArray(dia.marcaciones) && dia.marcaciones.every(marca =>
+          typeof dia.estado === 'string' &&
+          (dia.consumos === undefined || (Array.isArray(dia.consumos) && dia.consumos.every(es_detalle_consumo))) &&
+          Array.isArray(dia.marcaciones) && dia.marcaciones.every(marca =>
             ['entrada', 'salida'].includes(marca?.tipo) && Number.isFinite(Date.parse(marca.fecha_hora))))) {
       throw new Error('El servidor devolvió un calendario con un formato inesperado.');
+    }
+  } else if (body.accion === 'listar_servicios_consumidos') {
+    const es_consumo = registro => es_detalle_consumo(registro) && es_fecha_iso(registro.fecha) &&
+      Number.isInteger(registro.id_empleado) && typeof registro.nombre_empleado === 'string' &&
+      Number.isInteger(registro.id_servicio);
+    const cursor = data.siguiente;
+    const ultimo = Array.isArray(data.registros) ? data.registros.at(-1) : null;
+    if (!Array.isArray(data.registros) || !data.registros.every(es_consumo) ||
+        (cursor !== null && (!ultimo || cursor?.id !== ultimo.id || cursor?.fecha !== ultimo.fecha ||
+          (body.antes_de && (cursor.fecha > body.antes_de.fecha ||
+            (cursor.fecha === body.antes_de.fecha && cursor.id >= body.antes_de.id)))))) {
+      throw new Error('El servidor devolvió una lista de servicios consumidos con un formato inesperado.');
     }
   } else if (body.accion === 'listar_asistencias') {
     const es_instante = (valor) => typeof valor === 'string' && Number.isFinite(Date.parse(valor));

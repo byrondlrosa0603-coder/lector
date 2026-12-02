@@ -22,6 +22,8 @@ const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'O
 const basicos = ['asistencia', 'retraso', 'falta', 'sin_alta'];
 const mes_formato = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dia_formato = new Intl.DateTimeFormat('es-MX', { dateStyle: 'full', timeZone: 'UTC' });
+const precio_formato = new Intl.NumberFormat('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const color_consumos = '#7c3aed';
 
 function mes_contiguo(mes, avance) {
   const fecha = new Date(`${mes}-01T00:00:00Z`);
@@ -65,6 +67,7 @@ export default function AsistenciasEmpleado() {
   const desfase = fecha_mes ? (fecha_mes.getUTCDay() + 6) % 7 : 0;
   const semanas = datos ? Math.ceil((desfase + datos.dias.length) / 7) : 0;
   const leyenda = new Set([...basicos, ...(datos?.dias.map(estado_del_dia) ?? [])]);
+  const hay_consumos = datos?.dias.some(dia => dia.consumos?.length > 0);
 
   function navegar(mes) {
     set_selector_abierto(false);
@@ -116,12 +119,16 @@ export default function AsistenciasEmpleado() {
           const estado = presentacion(estado_del_dia(dia));
           const elegido = dia.fecha === dia_activo?.fecha;
           const hoy = dia.fecha === datos.hoy;
+          const cantidad = dia.consumos?.length ?? 0;
+          const etiqueta_consumos = cantidad ? `, ${cantidad} ${cantidad === 1 ? 'servicio consumido' : 'servicios consumidos'}` : '';
           return <Pressable key={nombre} accessibilityRole="button" accessibilityState={{ selected: elegido }}
-            accessibilityLabel={`${dia_formato.format(new Date(dia.fecha))}, ${estado.texto}${hoy ? ', hoy' : ''}`}
+            accessibilityLabel={`${dia_formato.format(new Date(dia.fecha))}, ${estado.texto}${hoy ? ', hoy' : ''}${etiqueta_consumos}`}
             onPress={() => set_seleccion(dia.fecha)} style={({ pressed }) => [styles.celda,
               { backgroundColor: estado.fondo }, hoy && styles.celdaHoy, elegido && styles.seleccionada,
-              pressed && styles.pulsada]}>
-            <Text style={[styles.numero, { color: estado.color }]}>{Number(dia.fecha.slice(-2))}</Text>
+              cantidad > 0 && styles.contornoConsumos, pressed && styles.pulsada]}>
+            <Text style={[styles.numero, { color: estado.color }, elegido && cantidad > 0 && styles.numeroSeleccionado]}>
+              {Number(dia.fecha.slice(-2))}
+            </Text>
             <Text accessible={false} style={[styles.signo, { color: estado.color }]}>{estado.signo}</Text>
           </Pressable>;
         })}
@@ -134,10 +141,20 @@ export default function AsistenciasEmpleado() {
             <Text style={styles.secundario}>{estado.texto}</Text>
           </View>;
         })}
+        {hay_consumos && <View style={styles.itemLeyenda}>
+          <View style={[styles.muestraConsumos, styles.contornoConsumos]} />
+          <Text style={styles.secundario}>Servicios consumidos</Text>
+        </View>}
       </View>
+      {datos.error_consumos ? <View style={styles.itemLeyenda}>
+        <Text accessibilityRole="alert" style={styles.secundario}>{datos.error_consumos}</Text>
+        <Pressable accessibilityRole="button" onPress={() => set_consulta({ ...consulta })}>
+          <Text style={styles.enlace}>Reintentar</Text>
+        </Pressable>
+      </View> : null}
       <View style={styles.detalle} accessibilityLiveRegion="polite">
         {dia_activo ? <DetalleDia dia={dia_activo} zona={datos.zona_horaria} />
-          : <Text style={styles.secundario}>Selecciona un día para ver sus marcaciones.</Text>}
+          : <Text style={styles.secundario}>Selecciona un día para ver sus marcaciones y consumos.</Text>}
       </View>
     </>}
   </View>;
@@ -211,6 +228,19 @@ function DetalleDia({ dia, zona }) {
         <Text style={styles.enlace}>{dia.justificacion ? 'Ver solicitud' : 'Solicitar justificación'}</Text>
       </Pressable>
     </Link>}
+    {dia.consumos?.length > 0 && <View style={styles.detalleConsumos}>
+      <Text accessibilityRole="header" style={styles.tituloDetalle}>Servicios consumidos</Text>
+      {dia.consumos.map(consumo => <View key={consumo.id} style={styles.marcacion}>
+        <View style={styles.datosConsumo}>
+          <Text style={styles.tituloDetalle}>{consumo.nombre_servicio}</Text>
+          <Text style={styles.secundario}>
+            {consumo.hora?.replace(/^(\d{2}:\d{2}):00(?:\.0+)?$/, '$1') || 'Sin hora registrada'}
+          </Text>
+        </View>
+        <Text style={styles.hora}>{consumo.precio_aplicado === null
+          ? 'Sin precio registrado' : `Precio aplicado ${precio_formato.format(consumo.precio_aplicado)}`}</Text>
+      </View>)}
+    </View>}
   </>;
 }
 
@@ -238,14 +268,19 @@ const styles = StyleSheet.create({
   celda: { flex: 1, minWidth: 0, minHeight: 48, borderWidth: 2, borderColor: 'transparent', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   celdaHoy: { borderColor: '#749ee6' },
   seleccionada: { borderColor: '#2458c0' },
+  contornoConsumos: { borderColor: color_consumos },
   pulsada: { opacity: 0.72 },
   numero: { fontSize: 14, fontWeight: '800' },
+  numeroSeleccionado: { textDecorationLine: 'underline' },
   signo: { fontSize: 12, fontWeight: '700' },
   leyenda: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 8, marginVertical: 12 },
   itemLeyenda: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   muestra: { minWidth: 22, textAlign: 'center', borderRadius: 5, padding: 2, fontWeight: '700' },
+  muestraConsumos: { width: 22, height: 20, borderRadius: 5, borderWidth: 2 },
   secundario: { color: '#475569', fontSize: 12 },
   detalle: { borderTopWidth: 1, borderColor: '#e3eafa', paddingTop: 12, gap: 7 },
+  detalleConsumos: { borderTopWidth: 1, borderColor: '#e3eafa', marginTop: 5, paddingTop: 10, gap: 9 },
+  datosConsumo: { flexShrink: 1, gap: 3 },
   tituloDetalle: { fontSize: 15, color: '#142745', fontWeight: '700' },
   etiquetaEstado: { alignSelf: 'flex-start', borderRadius: 8, paddingVertical: 5, paddingHorizontal: 8, fontSize: 12, fontWeight: '700' },
   marcacion: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },

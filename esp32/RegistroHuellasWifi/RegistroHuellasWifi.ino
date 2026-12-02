@@ -15,8 +15,8 @@
 // Configuración del lector. Guarda tu copia configurada fuera del repositorio.
 //constexpr char WIFI_SSID[] = "INFINITUM63BA";
 //constexpr char WIFI_PASSWORD[] = "ZYV9fMyW3P";
-constexpr char WIFI_SSID[] = "INFINITUM63BA";
-constexpr char WIFI_PASSWORD[] = "ZYV9fMyW3P";
+constexpr char WIFI_SSID[] = "EdificioN";
+constexpr char WIFI_PASSWORD[] = "";
 constexpr char ID_LECTOR[] = "lector-01";
 constexpr char CLAVE_LECTOR[] = "d79aea4b37a94cd8bea5883ecaf04ec5d916f5e164bd46d699b653177648f6d5";
 constexpr int PIN_RX_AS608 = 16;
@@ -25,6 +25,10 @@ constexpr unsigned long BAUD_AS608 = 57600;
 constexpr int PIN_LED_VERDE = 18;
 constexpr int PIN_LED_ROJO = 19;
 constexpr uint32_t DURACION_LED_MS = 1500;
+constexpr int PIN_RGB_ROJO = 21;
+constexpr int PIN_RGB_VERDE = 22;
+constexpr int PIN_RGB_AZUL = 23;
+constexpr bool RGB_ANODO_COMUN = false; // true si la pata común está conectada a 3V3.
 
 // HTTPS del proyecto. La autenticación privada usa la clave individual del lector.
 constexpr char URL_ASISTENCIA[] = "https://yoimzmmxvttomyeixjmn.supabase.co/functions/v1/registrar-asistencia";
@@ -351,10 +355,13 @@ class RegistroWifi {
   char digitosFechaManual[8]{};
   size_t cantidadDigitosFecha = 0;
   char fechaHoraManual[20]{};
+  int32_t idServicioTeclado = 0;
+  int32_t servicioSeleccionado = 0;
   bool exigirRetiro = false;
   uint32_t ultimoSondeo = 0, inicioEspera = 0, ultimoEnvio = 0;
-  uint8_t intentosMarca = 0;
-  String cuerpoMarca, idMarca;
+  static constexpr uint8_t MAX_INTENTOS_ENVIO = 3;
+  uint8_t intentosEnvio = 0;
+  String cuerpoEnvio, idEnvio;
   bool teclaLiberada = true;
   char ultimaLectura = '\0';
   char teclaEstable = '\0';
@@ -375,6 +382,14 @@ class RegistroWifi {
     }
   }
 
+  void indicarModo() {
+    const int encendido = RGB_ANODO_COMUN ? LOW : HIGH;
+    const int apagado = RGB_ANODO_COMUN ? HIGH : LOW;
+    digitalWrite(PIN_RGB_ROJO, modo == Modo::Servicios ? encendido : apagado);
+    digitalWrite(PIN_RGB_VERDE, modo == Modo::Asistencia ? encendido : apagado);
+    digitalWrite(PIN_RGB_AZUL, modo != Modo::Asistencia ? encendido : apagado);
+  }
+
   const char* nombreModo() const {
     switch (modo) {
       case Modo::Huella: return "Registro huella";
@@ -388,6 +403,8 @@ class RegistroWifi {
     Serial.printf("Modo: %s\n", nombreModo());
     if (modo == Modo::Asistencia) {
       Serial.println("1 = entrada, 2 = salida, 3 = entrada manual, 4 = salida manual.");
+    } else if (modo == Modo::Servicios) {
+      Serial.println("Escribe el ID del servicio y pulsa #. Pulsa * para borrar o cancelar.");
     }
   }
 
@@ -396,14 +413,20 @@ class RegistroWifi {
     tipoFechaManual = nullptr;
     cantidadDigitosFecha = 0;
     fechaHoraManual[0] = '\0';
+    idServicioTeclado = 0;
+    servicioSeleccionado = 0;
+  }
+
+  bool conexionLista() {
+    if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) {
+      Serial.println("Espera la conexión Wi-Fi y la sincronización de la hora.");
+      return false;
+    }
+    return true;
   }
 
   void prepararMarca(const char* tipo) {
-    if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) {
-      cancelarCaptura();
-      Serial.println("Espera la conexión Wi-Fi y la sincronización de la hora. Luego vuelve a seleccionar.");
-      return;
-    }
+    if (!conexionLista()) { cancelarCaptura(); return; }
     if (!sensor.disponible()) {
       cancelarCaptura();
       Serial.println("El AS608 no responde.");
@@ -436,7 +459,7 @@ class RegistroWifi {
     prepararMarca(tipo);
   }
 
-  int consultarAsistencia(const String& cuerpo, JsonDocument& respuesta) {
+  int consultarLectorSupabase(const String& cuerpo, JsonDocument& respuesta) {
     WiFiClientSecure tls;
     const size_t tamanoBundle = reinterpret_cast<uintptr_t>(certificadosIntegradosFin) -
                                 reinterpret_cast<uintptr_t>(certificadosIntegradosInicio);
@@ -467,54 +490,111 @@ class RegistroWifi {
       http.end();
     } else {
       Serial.println(WiFi.status() == WL_CONNECTED
-                     ? "No se pudo inicializar HTTPS para asistencia."
+                     ? "No se pudo inicializar HTTPS para el lector."
                      : "El ESP32 perdió la conexión Wi-Fi antes del envío.");
     }
     return codigo;
   }
 
-  void enviarMarca() {
+  void prepararConsumo() {
+    if (idServicioTeclado <= 0) {
+      indicarResultado(false);
+      Serial.println(idServicioTeclado < 0 ? "Pulsa * y escribe de nuevo el ID del servicio."
+                                           : "Escribe un ID de servicio mayor que cero antes de pulsar #.");
+      return;
+    }
+    if (!conexionLista()) { indicarResultado(false); return; }
+    JsonDocument consulta, respuesta;
+    consulta["accion"] = "consultar_servicio";
+    consulta["id_servicio"] = idServicioTeclado;
+    String json;
+    serializeJson(consulta, json);
+    const int codigo = consultarLectorSupabase(json, respuesta);
+    const JsonVariantConst servicio = respuesta["servicio"];
+    if (codigo != 200 || respuesta["ok"] != true || !servicio["id"].is<int32_t>() ||
+        servicio["id"].as<int32_t>() != idServicioTeclado || !servicio["nombre"].is<const char*>()) {
+      indicarResultado(false);
+      Serial.printf("No se pudo seleccionar el servicio %ld (HTTP %d): %s\n",
+                    static_cast<long>(idServicioTeclado), codigo, respuesta["error"] | "Revisa la conexión y la Edge Function.");
+      Serial.println("Pulsa # para reintentar o * para borrar el ID.");
+      return;
+    }
+    if (!sensor.disponible()) {
+      indicarResultado(false);
+      Serial.println("El AS608 no responde. Pulsa # para reintentar.");
+      return;
+    }
+    servicioSeleccionado = idServicioTeclado;
+    idServicioTeclado = 0;
+    inicioEspera = millis();
+    Serial.printf("Servicio #%ld: %s. %s\n", static_cast<long>(servicioSeleccionado), servicio["nombre"].as<const char*>(),
+                  exigirRetiro ? "Retira el dedo y vuelve a colocarlo." : "Coloca el dedo para registrar el consumo.");
+  }
+
+  void mostrarConfirmacionAsistencia(JsonVariantConst marca) {
+    const char* resultadoMarca = marca["resultado"] | "";
+    const char* estado = marca["estado"] | "";
+    const bool entrada = strcmp(tipoMarca, "entrada") == 0;
+    const char* mensaje = "Asistencia guardada";
+    if (strcmp(estado, "fuera_horario") == 0) {
+      mensaje = entrada ? "Entrada fuera de horario" : "Salida fuera de horario";
+    } else if (strcmp(estado, "duplicada") == 0) {
+      mensaje = entrada ? "Entrada duplicada" : "Salida duplicada";
+    } else if (strcmp(resultadoMarca, "retardo") == 0) {
+      mensaje = "Entrada con retardo";
+    } else if (strcmp(resultadoMarca, "salida_anticipada") == 0) {
+      mensaje = "Salida anticipada";
+    } else if (strcmp(resultadoMarca, "valida") == 0) {
+      mensaje = entrada ? "Entrada correcta" : "Salida correcta";
+    }
+    Serial.printf("%s%s. Folio %d.\n", fechaHoraManual[0] ? "Prueba manual: " : "",
+                  mensaje, marca["id"].as<int>());
+  }
+
+  void terminarEnvio() {
+    cancelarCaptura();
+    cuerpoEnvio = "";
+    idEnvio = "";
+    mostrarModo();
+  }
+
+  void enviarSolicitudBiometrica() {
+    const bool consumo = modo == Modo::Servicios;
     JsonDocument respuesta;
-    const int codigo = consultarAsistencia(cuerpoMarca, respuesta);
-    const JsonVariantConst marca = respuesta["solicitud"];
-    if (codigo == 200 && respuesta["ok"] == true && marca["id"].is<int>() &&
-        idMarca == (marca["id_solicitud"] | "")) {
-      const char* resultadoMarca = marca["resultado"] | "";
-      const char* estado = marca["estado"] | "";
-      const bool entrada = strcmp(tipoMarca, "entrada") == 0;
-      const char* mensaje = "Asistencia guardada";
-      if (strcmp(estado, "fuera_horario") == 0) {
-        mensaje = entrada ? "Entrada fuera de horario" : "Salida fuera de horario";
-      } else if (strcmp(estado, "duplicada") == 0) {
-        mensaje = entrada ? "Entrada duplicada" : "Salida duplicada";
-      } else if (strcmp(resultadoMarca, "retardo") == 0) {
-        mensaje = "Entrada con retardo";
-      } else if (strcmp(resultadoMarca, "salida_anticipada") == 0) {
-        mensaje = "Salida anticipada";
-      } else if (strcmp(resultadoMarca, "valida") == 0) {
-        mensaje = entrada ? "Entrada correcta" : "Salida correcta";
+    const int codigo = consultarLectorSupabase(cuerpoEnvio, respuesta);
+    const JsonVariantConst solicitud = respuesta["solicitud"];
+    const bool envioConfirmado = codigo == 200 && respuesta["ok"] == true && (solicitud["id"] | 0) > 0 &&
+        idEnvio == (solicitud["id_solicitud"] | "") &&
+        (!consumo || (solicitud["id_servicio"] | 0) == servicioSeleccionado);
+    if (envioConfirmado) {
+      if (consumo) {
+        Serial.printf("Consumo del servicio #%ld registrado. Folio %d.\n",
+                      static_cast<long>(servicioSeleccionado), solicitud["id"].as<int>());
+      } else {
+        mostrarConfirmacionAsistencia(solicitud);
       }
-      Serial.printf("%s%s. Folio %d.\n", fechaHoraManual[0] ? "Prueba manual: " : "",
-                    mensaje, marca["id"].as<int>());
     } else if (codigo >= 400 && codigo < 500 && codigo != 408 && codigo != 429) {
-      Serial.printf("Marcación rechazada (HTTP %d): %s\n", codigo, respuesta["error"] | "Revisa el lector.");
+      Serial.printf("%s (HTTP %d): %s\n", consumo ? "Consumo rechazado" : "Marcación rechazada",
+                    codigo, respuesta["error"] | "Revisa el lector.");
     } else {
       if (codigo > 0) {
-        Serial.printf("Asistencia sin confirmar (HTTP %d): %.180s\n", codigo,
+        Serial.printf("%s sin confirmar (HTTP %d): %.180s\n", consumo ? "Consumo" : "Asistencia", codigo,
                       respuesta["error"] | "La respuesta no contiene un folio válido para esta solicitud.");
       }
-      if (intentosMarca < 3) {
+      if (intentosEnvio < MAX_INTENTOS_ENVIO) {
         Serial.println("Reintentando la misma solicitud.");
         return;
       }
-      Serial.printf("Marcación sin confirmar. Solicitud %s.\n", idMarca.c_str());
+      Serial.printf("%s sin confirmar. Solicitud %s.\n", consumo ? "Consumo" : "Marcación", idEnvio.c_str());
+      if (consumo) {
+        indicarResultado(false);
+        Serial.println("Pulsa # para reenviar el mismo consumo o * para salir. Revisa el historial antes de volver a registrarlo.");
+        return;
+      }
     }
-    // El envío solo se inicia después de confirmar la coincidencia de la huella.
-    indicarResultado(true);
-    cancelarCaptura();
-    cuerpoMarca = "";
-    idMarca = "";
-    mostrarModo();
+    // En asistencia, el verde indica que la huella coincidió. En servicios, confirma el consumo.
+    indicarResultado(!consumo || envioConfirmado);
+    terminarEnvio();
   }
 
   bool buscarPlantillaSupabase(Posicion& mejor) {
@@ -529,7 +609,7 @@ class RegistroWifi {
       consulta["desde"] = desde;
       String json;
       serializeJson(consulta, json);
-      const int codigo = consultarAsistencia(json, respuesta);
+      const int codigo = consultarLectorSupabase(json, respuesta);
       const JsonArrayConst filas = respuesta["plantillas"];
       if (codigo != 200 || respuesta["ok"] != true || filas.isNull()) {
         Serial.printf("No se pudieron consultar las huellas en Supabase (HTTP %d): %s\n",
@@ -595,21 +675,25 @@ class RegistroWifi {
     return mejor.numero >= 0 && !empate;
   }
 
-  void atenderAsistencia() {
-    if (modo != Modo::Asistencia || fase != Fase::Libre) return;
-    if (cuerpoMarca.length()) {
-      if (intentosMarca && millis() - ultimoEnvio < 2500) return;
-      intentosMarca++;
-      enviarMarca();
+  void atenderOperacionHuella() {
+    if (modo == Modo::Huella || fase != Fase::Libre) return;
+    const bool consumo = modo == Modo::Servicios;
+    if (cuerpoEnvio.length()) {
+      if (intentosEnvio >= MAX_INTENTOS_ENVIO || (intentosEnvio && millis() - ultimoEnvio < 2500)) return;
+      intentosEnvio++;
+      enviarSolicitudBiometrica();
       ultimoEnvio = millis();
       return;
     }
-    if (tipoMarca && millis() - inicioEspera >= 30000) {
+    bool esperandoDedo = consumo ? servicioSeleccionado != 0 : tipoMarca != nullptr;
+    if (esperandoDedo && millis() - inicioEspera >= 30000) {
       indicarResultado(false);
       cancelarCaptura();
-      Serial.println("Tiempo agotado. Selecciona el tipo de marcación para intentarlo de nuevo.");
+      esperandoDedo = false;
+      Serial.println(consumo ? "Tiempo agotado. Escribe de nuevo el ID del servicio y pulsa #."
+                             : "Tiempo agotado. Selecciona el tipo de marcación para intentarlo de nuevo.");
     }
-    if ((!tipoMarca && !exigirRetiro) || millis() - ultimoSondeo < 150) return;
+    if ((!esperandoDedo && !exigirRetiro) || millis() - ultimoSondeo < 150) return;
     ultimoSondeo = millis();
     const uint8_t imagen = sensor.detectarDedo();
     if (imagen == FINGERPRINT_NOFINGER) { exigirRetiro = false; return; }
@@ -631,26 +715,61 @@ class RegistroWifi {
       mostrarModo();
       return;
     }
-    Serial.printf("Coincidencia con la credencial %d. Guardando asistencia.\n", coincidencia.numero);
+    Serial.printf("Coincidencia con la credencial %d. Guardando %s.\n", coincidencia.numero,
+                  consumo ? "consumo" : "asistencia");
     String huellaHash;
     agregarHex(huellaHash, coincidencia.hash, sizeof(coincidencia.hash));
     uint8_t uuid[16];
     esp_fill_random(uuid, sizeof(uuid));
     uuid[6] = (uuid[6] & 0x0F) | 0x40;
     uuid[8] = (uuid[8] & 0x3F) | 0x80;
-    idMarca = "";
+    idEnvio = "";
     for (size_t i = 0; i < sizeof(uuid); i++) {
-      if (i == 4 || i == 6 || i == 8 || i == 10) idMarca += '-';
-      agregarHex(idMarca, uuid + i, 1);
+      if (i == 4 || i == 6 || i == 8 || i == 10) idEnvio += '-';
+      agregarHex(idEnvio, uuid + i, 1);
     }
     JsonDocument datos;
-    datos["id_solicitud"] = idMarca;
+    datos["id_solicitud"] = idEnvio;
     datos["id_plantilla"] = coincidencia.numero;
     datos["hash_plantilla"] = huellaHash;
-    datos["tipo"] = tipoMarca;
-    if (fechaHoraManual[0]) datos["fecha_hora_manual"] = fechaHoraManual;
-    intentosMarca = 0;
-    serializeJson(datos, cuerpoMarca);
+    if (consumo) {
+      datos["accion"] = "registrar_consumo";
+      datos["id_servicio"] = servicioSeleccionado;
+    } else {
+      datos["tipo"] = tipoMarca;
+      if (fechaHoraManual[0]) datos["fecha_hora_manual"] = fechaHoraManual;
+    }
+    intentosEnvio = 0;
+    if (idEnvio.length() != 36 || huellaHash.length() != 64 || datos.overflowed() ||
+        serializeJson(datos, cuerpoEnvio) != measureJson(datos)) {
+      indicarResultado(false);
+      Serial.println("No se pudo preparar la solicitud.");
+      terminarEnvio();
+    }
+  }
+
+  bool atenderTeclaServicio(char tecla) {
+    if (tecla == '*') {
+      cancelarCaptura();
+      mostrarModo();
+      return true;
+    }
+    if (tecla == '#') {
+      if (servicioSeleccionado == 0) prepararConsumo();
+      return true;
+    }
+    if (tecla < '0' || tecla > '9') return false;
+    if (servicioSeleccionado != 0 || idServicioTeclado < 0) return true;
+    const int32_t digito = tecla - '0';
+    if (idServicioTeclado > (INT32_MAX - digito) / 10) {
+      idServicioTeclado = -1;
+      indicarResultado(false);
+      Serial.println("ID fuera de rango. Pulsa * para borrarlo.");
+      return true;
+    }
+    idServicioTeclado = idServicioTeclado * 10 + digito;
+    Serial.printf("ID de servicio: %ld\n", static_cast<long>(idServicioTeclado));
+    return true;
   }
 
   char leerTeclado() {
@@ -686,7 +805,13 @@ class RegistroWifi {
     }
     if (!teclaLiberada) return;
     teclaLiberada = false;
-    if (cuerpoMarca.length()) return;
+    if (cuerpoEnvio.length()) {
+      if (modo == Modo::Servicios && intentosEnvio >= MAX_INTENTOS_ENVIO) {
+        if (lectura == '#') intentosEnvio = 0;
+        if (lectura == '*') terminarEnvio();
+      }
+      return;
+    }
     if (modo == Modo::Asistencia) {
       if (lectura == '*') {
         cancelarCaptura();
@@ -708,7 +833,7 @@ class RegistroWifi {
         }
         return;
       }
-    }
+    } else if (modo == Modo::Servicios && atenderTeclaServicio(lectura)) return;
     Modo nuevoModo;
     switch (lectura) {
       case 'A': nuevoModo = Modo::Huella; break;
@@ -724,6 +849,7 @@ class RegistroWifi {
 
     cancelarCaptura();
     modo = nuevoModo;
+    indicarModo();
     mostrarModo();
   }
 
@@ -1143,6 +1269,10 @@ public:
     Serial.println("Esperando conexión Wi-Fi.");
     for (uint8_t pin : FILAS_TECLADO) pinMode(pin, INPUT);
     for (uint8_t pin : COLUMNAS_TECLADO) pinMode(pin, INPUT_PULLUP);
+    pinMode(PIN_RGB_ROJO, OUTPUT);
+    pinMode(PIN_RGB_VERDE, OUTPUT);
+    pinMode(PIN_RGB_AZUL, OUTPUT);
+    indicarModo();
     Serial.println("Teclado: A = registrar huella, B = registrar asistencia, C = servicios");
     mostrarModo();
   }
@@ -1180,7 +1310,7 @@ public:
     } else if (fase == Fase::Cerrar) {
       cerrar();
     }
-    atenderAsistencia();
+    atenderOperacionHuella();
     delay(5);
   }
 };

@@ -29,17 +29,23 @@ Deno.serve(async (request) => {
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) return error('Solicitud inválida', 400);
   const listarPlantillas = body.accion === 'plantillas';
+  const consultarServicio = body.accion === 'consultar_servicio';
+  const registrarConsumo = body.accion === 'registrar_consumo';
+  if ((consultarServicio || registrarConsumo) &&
+      (!Number.isInteger(body.id_servicio) || body.id_servicio < 1 || body.id_servicio > 2147483647)) {
+    return error('ID de servicio inválido', 400);
+  }
   if (listarPlantillas && (!Number.isInteger(body.desde) || body.desde < 0 || body.desde > 2147483647)) {
     return error('Cursor inválido', 400);
   }
-  if (!listarPlantillas && (typeof body.id_solicitud !== 'string' || !uuid.test(body.id_solicitud) ||
-      (body.tipo !== 'entrada' && body.tipo !== 'salida') ||
+  if (!listarPlantillas && !consultarServicio && (typeof body.id_solicitud !== 'string' || !uuid.test(body.id_solicitud) ||
+      (!registrarConsumo && body.tipo !== 'entrada' && body.tipo !== 'salida') ||
       !Number.isInteger(body.id_plantilla) || body.id_plantilla < 0 || body.id_plantilla > 65535 ||
       typeof body.hash_plantilla !== 'string' || !sha256.test(body.hash_plantilla))) {
-    return error('Marcación inválida', 400);
+    return error(registrarConsumo ? 'Consumo inválido' : 'Marcación inválida', 400);
   }
   const fechaManual = body.fecha_hora_manual;
-  if (!listarPlantillas && fechaManual !== undefined) {
+  if (!listarPlantillas && !consultarServicio && !registrarConsumo && fechaManual !== undefined) {
     if (typeof fechaManual !== 'string' || !/^2026-\d{2}-\d{2}T\d{2}:\d{2}:00$/.test(fechaManual)) {
       return error('Fecha manual inválida. Usa una fecha y hora de 2026', 400);
     }
@@ -95,6 +101,33 @@ Deno.serve(async (request) => {
         plantillas,
         siguiente: filas.length > tamanoPagina ? filas[tamanoPagina - 1].id : null,
       });
+    }
+
+    if (consultarServicio) {
+      const { data: servicio, error: fallo } = await db.from('servicio')
+        .select('id,nombre,precio').eq('id', body.id_servicio).eq('estado', true).maybeSingle();
+      if (fallo) return error('No se pudo consultar el servicio', 500);
+      if (!servicio) return error('Servicio inexistente o inactivo', 404);
+      return responder({ ok: true, servicio });
+    }
+
+    if (registrarConsumo) {
+      const { data: consumo, error: fallo } = await db.rpc('registrar_consumo_servicio_huella', {
+        p_dispositivo: lector.id,
+        p_solicitud: body.id_solicitud,
+        p_id_servicio: body.id_servicio,
+        p_posicion: body.id_plantilla,
+        p_hash: body.hash_plantilla,
+        p_zona: Deno.env.get('ASISTENCIA_ZONA_HORARIA') || 'America/Mexico_City',
+      });
+      if (fallo) {
+        const estado = estadosRpc.get(fallo.code);
+        if (estado) return error(fallo.message, estado);
+        if (fallo.code === 'PGRST202') return error('Aplica registro-consumo-servicio.sql en Supabase', 500);
+        return error('No se pudo guardar el consumo', 500);
+      }
+      if (!consumo) return error('Supabase no devolvió el folio de consumo', 500);
+      return responder({ ok: true, solicitud: consumo });
     }
 
     const funcion = fechaManual === undefined ? 'registrar_asistencia_huella' : 'registrar_asistencia_huella_con_fecha';

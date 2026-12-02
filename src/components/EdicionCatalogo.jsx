@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSession } from '../use-session';
 import { listar_catalogo_completo } from '../services/login';
 
@@ -25,6 +25,13 @@ const campos = {
     { campo: 'hora2_e', etiqueta: 'Segunda entrada (opcional)', placeholder: '14:00' },
     { campo: 'hora2_s', etiqueta: 'Segunda salida (opcional)', placeholder: '17:00' },
   ],
+  servicios: [
+    { ...nombre, maxLength: 150 },
+    { campo: 'descripcion', etiqueta: 'Descripción (opcional)', maxLength: 500 },
+    { campo: 'precio', etiqueta: 'Precio', inputMode: 'decimal', placeholder: '0.00' },
+    { campo: 'hora', etiqueta: 'Hora de referencia (opcional)', placeholder: 'HH:MM' },
+    { campo: 'estado', etiqueta: 'Estado', opciones: [['true', 'Activo'], ['false', 'Inactivo']] },
+  ],
 };
 
 async function opciones_catalogo(gestionar_catalogo, catalogo, signal) {
@@ -34,14 +41,18 @@ async function opciones_catalogo(gestionar_catalogo, catalogo, signal) {
 
 export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardado }) {
   const { gestionar_catalogo, empleado } = useSession();
-  const { accion, registro } = operacion;
+  const { accion, registro, estado } = operacion;
   const catalogo = modulo.catalogo;
+  const servicios = catalogo === 'servicios';
   const crear = accion === 'crear';
   const borrar = accion === 'borrar';
+  const cambiar_estado = typeof estado === 'boolean';
   const formulario = campos[catalogo].filter(({ campo }) =>
     crear ? campo !== 'fecha_alta' : campo !== 'password');
-  const [inicial] = useState(() => Object.fromEntries(formulario.map(({ campo, inicial }) =>
-    [campo, String(registro?.[campo] ?? inicial ?? '')])));
+  const [inicial] = useState(() => Object.fromEntries(formulario.map(({ campo, inicial }) => [
+    campo,
+    String(servicios && campo === 'estado' ? (crear || registro.estado === true) : registro?.[campo] ?? inicial ?? ''),
+  ])));
   const [valores, set_valores] = useState(inicial);
   const [error, set_error] = useState('');
   const [guardando, set_guardando] = useState(false);
@@ -77,10 +88,16 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
   }
 
   async function enviar(event) {
-    event.preventDefault();
+    event?.preventDefault();
     if (pendiente.current || impedir_envio) return;
     const solicitud = { accion, catalogo, ...(registro ? { id: registro.id } : {}) };
-    if (!borrar) {
+    if (cambiar_estado) {
+      solicitud.datos = { estado };
+    } else if (!borrar) {
+      if (servicios && !valores.nombre.trim()) {
+        set_error('Escribe el nombre del servicio.');
+        return;
+      }
       const datos = {};
       const cambio_segundo = valores.hora2_e !== inicial.hora2_e || valores.hora2_s !== inicial.hora2_s;
       for (const { campo } of formulario) {
@@ -90,7 +107,14 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
         if (!crear && valores[campo] === inicial[campo] && !(es_segundo && cambio_segundo)) continue;
         if (campo === 'id_area' || campo === 'id_horario') datos[campo] = Number(valor);
         else if (campo === 'estado') datos[campo] = valor === 'true';
-        else datos[campo] = valor || null;
+        else if (campo === 'precio') {
+          if (crear && !valor) continue; // Usa el precio predeterminado del catálogo.
+          if (!/^\d{1,8}(?:[.,]\d{1,2})?$/.test(valor)) {
+            set_error('Escribe un precio de 0 a 99,999,999.99 con hasta dos decimales.');
+            return;
+          }
+          datos[campo] = Number(valor.replace(',', '.'));
+        } else datos[campo] = valor || null;
       }
       if (!Object.keys(datos).length) { cerrar(); return; }
       solicitud.datos = datos;
@@ -111,17 +135,21 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
     }
   }
 
-  const titulo = `${borrar ? 'Borrar' : crear ? 'Crear' : 'Modificar'} ${modulo.singular}`;
+  const verbo_estado = estado ? 'Activar' : 'Desactivar';
+  const verbos = { crear: servicios ? 'Agregar' : 'Crear', actualizar: servicios ? 'Editar' : 'Modificar', borrar: 'Borrar' };
+  const titulo = `${cambiar_estado ? verbo_estado : verbos[accion]} ${modulo.singular}`;
   return <Modal transparent visible animationType="fade" onRequestClose={cerrar}>
     <View style={styles.overlay}>
       <ScrollView style={styles.dialog} keyboardShouldPersistTaps="handled">
         <View style={styles.content}>
-          <Text style={styles.eyebrow}>ADMINISTRACIÓN</Text>
+          {!servicios && <Text style={styles.eyebrow}>ADMINISTRACIÓN</Text>}
           <Text accessibilityRole="header" style={styles.title}>{titulo}</Text>
           {borrar ? <Text style={styles.help}>
             ¿Quieres borrar «{nombre_registro}» (#{registro.id})? Esta acción es permanente.
             {catalogo === 'empleados' && ' También se eliminarán sus asistencias, incidencias, solicitudes, huellas, sesiones y registros de puerta y servicios.'}
+            {servicios && ' Si tiene consumos registrados, puedes desactivarlo para conservar su historial.'}
           </Text> : null}
+          {cambiar_estado && <Text style={styles.help}>¿Quieres {verbo_estado.toLowerCase()} «{nombre_registro}»?</Text>}
           {!borrar && catalogo === 'horarios' ? <Text style={styles.help}>
             Usa horas en formato de 24 horas. Para un solo periodo, deja vacías ambas horas del segundo.
           </Text> : null}
@@ -132,7 +160,26 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
             set_error_referencias('');
             set_intento(actual => actual + 1);
           }}>Reintentar listas</button> : null}
-          <form onSubmit={enviar} style={html.form} autoComplete="off">
+          {servicios ? <View style={styles.serviceForm}>
+            {!borrar && !cambiar_estado && formulario.map(({ campo, etiqueta, opciones, ...definicion }) =>
+              <View key={campo} style={styles.field}>
+                <Text style={styles.fieldLabel}>{etiqueta}</Text>
+                {opciones ? <View style={styles.serviceActions}>
+                  {opciones.map(([valor, texto]) => <BotonServicio key={valor} texto={texto} seleccionado={valores[campo] === valor}
+                    deshabilitado={guardando} ejecutar={() => set_valores(actual => ({ ...actual, [campo]: valor }))} />)}
+                </View> : <TextInput accessibilityLabel={etiqueta} style={[styles.fieldInput, campo === 'descripcion' && styles.descriptionInput]}
+                  value={valores[campo]} editable={!guardando} placeholder={definicion.placeholder} placeholderTextColor="#64748b"
+                  maxLength={definicion.maxLength} inputMode={definicion.inputMode} multiline={campo === 'descripcion'}
+                  onChangeText={valor => set_valores(actual => ({ ...actual, [campo]: valor }))} />}
+              </View>
+            )}
+            {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+            <View style={styles.serviceActions}>
+              <BotonServicio texto="Cancelar" ejecutar={cerrar} deshabilitado={guardando} />
+              <BotonServicio texto={guardando ? 'Procesando…' : borrar ? 'Borrar definitivamente' : cambiar_estado ? verbo_estado : 'Guardar'}
+                ejecutar={() => enviar()} deshabilitado={impedir_envio} principal peligro={borrar} />
+            </View>
+          </View> : <form onSubmit={enviar} style={html.form} autoComplete="off">
             {!borrar && <div style={html.grid}>
               {formulario.map(({ campo, etiqueta, opciones, referencia, ...definicion }) => {
                 const lista = referencia ? referencias?.[referencia] ?? [] : opciones;
@@ -161,11 +208,20 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
                 {guardando ? 'Procesando…' : borrar ? 'Borrar definitivamente' : 'Guardar'}
               </button>
             </div>
-          </form>
+          </form>}
         </View>
       </ScrollView>
     </View>
   </Modal>;
+}
+
+function BotonServicio({ texto, ejecutar, deshabilitado, seleccionado, principal, peligro }) {
+  return <Pressable accessibilityRole="button" accessibilityState={{ disabled: deshabilitado, selected: seleccionado }}
+    disabled={deshabilitado} onPress={ejecutar}
+    style={({ pressed }) => [styles.serviceButton, (principal || seleccionado) && styles.servicePrimary,
+      peligro && styles.serviceDanger, (pressed || deshabilitado) && styles.serviceMuted]}>
+    <Text style={[styles.fieldLabel, (principal || seleccionado) && styles.serviceWhite]}>{texto}</Text>
+  </Pressable>;
 }
 
 const styles = StyleSheet.create({
@@ -176,6 +232,18 @@ const styles = StyleSheet.create({
   title: { color: '#142745', fontSize: 24, fontWeight: '800' },
   help: { color: '#51627a', fontSize: 14, lineHeight: 21 },
   error: { borderRadius: 10, padding: 12, backgroundColor: '#fef1f1', color: '#a61b30', fontSize: 13 },
+  serviceForm: { gap: 14 },
+  field: { gap: 6 },
+  fieldLabel: { color: '#33435c', fontSize: 13, fontWeight: '600' },
+  fieldInput: { minHeight: 44, borderRadius: 10, borderWidth: 1, borderColor: '#dbe5f5',
+    backgroundColor: '#f8faff', color: '#142745', paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
+  descriptionInput: { minHeight: 72, textAlignVertical: 'top' },
+  serviceActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  serviceButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 10, backgroundColor: '#edf4ff' },
+  servicePrimary: { backgroundColor: '#2563eb' },
+  serviceDanger: { backgroundColor: '#b42333' },
+  serviceWhite: { color: '#fff' },
+  serviceMuted: { opacity: 0.55 },
 });
 
 const boton = { border: '1px solid transparent', borderRadius: 10, padding: '10px 14px', font: 'inherit', fontWeight: 600, cursor: 'pointer' };

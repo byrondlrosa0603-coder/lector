@@ -6,6 +6,7 @@ import EdicionCatalogo from './EdicionCatalogo';
 import PanelHuellas from './PanelHuellas';
 
 const huellas = { catalogo: 'huellas', titulo: 'Huellas', sigla: 'HU', descripcion: 'Registro de huellas para el lector de asistencia.' };
+const precio_servicio = new Intl.NumberFormat('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export default function Catalogos() {
   const [catalogo, set_catalogo] = useState(modulos_edicion[0]);
@@ -34,13 +35,14 @@ export default function Catalogos() {
   </View>;
 }
 
-function ListaCatalogo({ modulo }) {
+export function ListaCatalogo({ modulo }) {
   const { gestionar_catalogo, empleado } = useSession();
   const [solicitud, set_solicitud] = useState({ despues_de: null });
   const [lista, set_lista] = useState({ registros: [], siguiente_id: null, cargando: true, error: '' });
   const [operacion, set_operacion] = useState(null);
   const [mensaje, set_mensaje] = useState('');
   const { registros, siguiente_id, cargando, error } = lista;
+  const servicios = modulo.catalogo === 'servicios';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,6 +71,11 @@ function ListaCatalogo({ modulo }) {
     set_operacion({ accion, registro });
   }
 
+  function cambiar_estado(registro) {
+    set_mensaje('');
+    set_operacion({ accion: 'actualizar', registro, estado: !registro.estado });
+  }
+
   function aplicar_cambio(accion, resultado) {
     set_lista(actual => ({
       ...actual,
@@ -78,14 +85,17 @@ function ListaCatalogo({ modulo }) {
     }));
     const id = accion === 'borrar' ? resultado.id : resultado.registro.id;
     const texto = { crear: 'Se creó', actualizar: 'Se actualizó', borrar: 'Se borró' };
-    set_mensaje(`${texto[accion]} el registro #${id}.`);
+    const cambio_estado = operacion.estado;
+    set_mensaje(typeof cambio_estado === 'boolean'
+      ? `Se ${cambio_estado ? 'activó' : 'desactivó'} «${resultado.registro.nombre}».`
+      : `${texto[accion]} el registro #${id}.`);
     set_operacion(null);
   }
 
   return <View style={styles.panel}>
     <View style={styles.panelHeader}>
       <View>
-        <Text style={styles.eyebrow}>CATÁLOGO</Text>
+        {!servicios && <Text style={styles.eyebrow}>CATÁLOGO</Text>}
         <Text accessibilityRole="header" style={styles.panelTitle}>{modulo.titulo}</Text>
       </View>
       <View style={styles.panelActions}>
@@ -93,12 +103,14 @@ function ListaCatalogo({ modulo }) {
           {registros.length === 1 ? '1 registro' : `${registros.length} registros`}
         </Text>}
         <Boton etiqueta="Actualizar lista" onPress={() => cargar(null)} disabled={cargando} />
-        <Boton etiqueta={`Crear ${modulo.singular}`} onPress={() => abrir('crear')} disabled={cargando || Boolean(error)} primario />
+        <Boton etiqueta={servicios ? 'Agregar servicio' : `Crear ${modulo.singular}`}
+          onPress={() => abrir('crear')} disabled={cargando || Boolean(error)} primario />
       </View>
     </View>
     {mensaje ? <Text accessibilityLiveRegion="polite" style={styles.feedback}>{mensaje}</Text> : null}
     {registros.map(registro => <FilaCatalogo key={registro.id} catalogo={modulo.catalogo} registro={registro}
       editar={() => abrir('actualizar', registro)} borrar={() => abrir('borrar', registro)}
+      cambiarEstado={() => cambiar_estado(registro)}
       bloqueado={cargando || Boolean(error)} cuenta_actual={modulo.catalogo === 'empleados' && registro.id === empleado.id} />)}
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     {cargando ? <View style={styles.notice} accessibilityLiveRegion="polite">
@@ -132,14 +144,16 @@ function Boton({ etiqueta, onPress, disabled, primario, peligro, descripcion }) 
   </Pressable>;
 }
 
-function FilaCatalogo({ catalogo, registro, editar, borrar, bloqueado, cuenta_actual }) {
+function FilaCatalogo({ catalogo, registro, editar, borrar, cambiarEstado, bloqueado, cuenta_actual }) {
   const empleado = catalogo === 'empleados';
   const horario = catalogo === 'horarios';
+  const servicio = catalogo === 'servicios';
   return <View style={styles.row}>
     <Text style={styles.rowId}>#{registro.id}</Text>
     <View style={styles.rowMain}>
       <Text style={styles.rowTitle}>{registro.nombre}{empleado ? ` ${registro.apellido ?? ''}` : ''}</Text>
       {empleado && <Text style={styles.description}>{registro.correo || 'Sin correo registrado'}</Text>}
+      {servicio && registro.descripcion ? <Text style={styles.description}>{registro.descripcion}</Text> : null}
     </View>
     {empleado && <View style={styles.rowExtra}>
       <View style={styles.labels}>
@@ -154,17 +168,30 @@ function FilaCatalogo({ catalogo, registro, editar, borrar, bloqueado, cuenta_ac
         ? `Segundo periodo · ${periodo(registro.hora2_e, registro.hora2_s)}`
         : 'Sin segundo periodo'}</Text>
     </View>}
+    {servicio && <View style={styles.rowExtra}>
+      <View style={styles.labels}>
+        <Text style={[styles.status, registro.estado && styles.statusActive]}>{registro.estado ? 'Activo' : 'Inactivo'}</Text>
+        <Text style={styles.description}>{registro.precio == null ? 'Sin precio' : `Precio ${precio_servicio.format(registro.precio)}`}</Text>
+        <Text style={styles.description}>{registro.hora ? `Hora ${mostrar_hora(registro.hora)}` : 'Sin hora de referencia'}</Text>
+      </View>
+    </View>}
     <View style={styles.rowActions}>
-      <Boton etiqueta="Modificar" descripcion={`Modificar ${registro.nombre}, registro ${registro.id}`} onPress={editar} disabled={bloqueado} />
+      <Boton etiqueta={servicio ? 'Editar' : 'Modificar'} descripcion={`${servicio ? 'Editar' : 'Modificar'} ${registro.nombre}, registro ${registro.id}`} onPress={editar} disabled={bloqueado} />
+      {servicio && <Boton etiqueta={registro.estado ? 'Desactivar' : 'Activar'}
+        descripcion={`${registro.estado ? 'Desactivar' : 'Activar'} ${registro.nombre}, registro ${registro.id}`}
+        onPress={cambiarEstado} disabled={bloqueado} />}
       {!cuenta_actual && <Boton etiqueta="Borrar" descripcion={`Borrar ${registro.nombre}, registro ${registro.id}`}
         onPress={borrar} disabled={bloqueado} peligro />}
     </View>
   </View>;
 }
 
+function mostrar_hora(valor) {
+  return typeof valor === 'string' ? valor.replace(/^(\d{2}:\d{2}):00(?:\.0+)?$/, '$1') : '—';
+}
+
 function periodo(entrada, salida) {
-  const hora = valor => typeof valor === 'string' ? valor.replace(/^(\d{2}:\d{2}):00(?:\.0+)?$/, '$1') : '—';
-  return `${hora(entrada)} – ${hora(salida)}`;
+  return `${mostrar_hora(entrada)} – ${mostrar_hora(salida)}`;
 }
 
 const styles = StyleSheet.create({

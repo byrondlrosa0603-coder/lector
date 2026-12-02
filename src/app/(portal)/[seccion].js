@@ -8,6 +8,7 @@ import AsistenciasAdmin from '../../components/AsistenciasAdmin';
 import AsistenciasEmpleado from '../../components/AsistenciasEmpleado';
 
 import Justificaciones from '../../components/Justificaciones';
+import Servicios from '../../components/Servicios';
 
 export default function PortalScreen() {
   const { seccion, fecha_falta } = useLocalSearchParams();
@@ -19,6 +20,7 @@ export default function PortalScreen() {
   if (!opcion) return <Redirect href="/inicio" />;
   const inicio = seccion === 'inicio';
   const editar = seccion === 'editar';
+  const servicios = seccion === 'servicios';
   const asistencias_admin = seccion === 'asistencia' && empleado.rol === 'administrativo';
   const asistencia_personal = seccion === 'asistencia' && empleado.rol === 'empleado';
   const fecha = seccion === 'solicitudes' && typeof fecha_falta === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fecha_falta)
@@ -38,6 +40,7 @@ export default function PortalScreen() {
       : editar ? subtitulo_editar
       : asistencias_admin ? 'Consulta las entradas y salidas del personal.'
       : asistencia_personal ? 'Consulta tus asistencias, retrasos y faltas por día.'
+      : servicios ? 'Administra el catálogo y consulta los servicios consumidos.'
       : seccion === 'solicitudes' ? 'Solicitudes de justificación de faltas.'
       : 'Esta sección está lista para incorporar su contenido.'}</Text>
     {inicio ? <View style={[styles.welcome, android && styles.androidWelcome]}>
@@ -53,7 +56,9 @@ export default function PortalScreen() {
         <View style={styles.detail}><Text style={styles.label}>ID DE EMPLEADO</Text><Text style={styles.value}>{empleado.id}</Text></View>
         <View style={styles.detail}><Text style={styles.label}>CORREO ELECTRÓNICO</Text><Text style={styles.value}>{empleado.correo || 'Sin correo registrado'}</Text></View>
       </View>
-    </View> : editar ? <Catalogos key={empleado.id} /> : asistencias_admin ? <AsistenciasAdmin key={empleado.id} />
+    </View> : editar ? <Catalogos key={empleado.id} />
+      : servicios ? <Servicios key={empleado.id} />
+      : asistencias_admin ? <AsistenciasAdmin key={empleado.id} />
       : asistencia_personal ? <AsistenciasEmpleado key={empleado.id} /> : seccion === 'solicitudes' ?
         <Justificaciones key={`${empleado.id}-${justificar_falta ? fecha_falta : 'lista'}`} fecha={justificar_falta ? fecha_falta : undefined} />
         : <View style={styles.placeholder}>

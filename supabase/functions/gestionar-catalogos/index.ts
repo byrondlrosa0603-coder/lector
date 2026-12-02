@@ -36,6 +36,31 @@ function fecha_iso(valor: unknown) {
   if (Number.isFinite(dia.getTime()) && dia.toISOString().slice(0, 10) === valor) return valor;
 }
 
+async function consumos_del_calendario(db: SupabaseClient, id_empleado: number, desde: string, hasta: string) {
+  type Consumo = { id: number; nombre_servicio: string; hora: string | null; precio_aplicado: number | null };
+  const por_fecha = new Map<string, Consumo[]>();
+  const por_pagina = 100;
+  let ultimo_id = 0;
+  while (true) {
+    const { data, error } = await db.from('servicio_empleado')
+      .select('id,fecha,hora,precio_aplicado,servicio!inner(nombre)')
+      .eq('id_empleado', id_empleado).gte('fecha', desde).lte('fecha', hasta)
+      .gt('id', ultimo_id).order('id').limit(por_pagina);
+    if (error || !data) return null;
+    for (const fila of data) {
+      const servicio = Array.isArray(fila.servicio) ? fila.servicio[0] : fila.servicio;
+      if (typeof servicio?.nombre !== 'string') return null;
+      const { id, fecha, hora, precio_aplicado } = fila;
+      const consumo = { id, nombre_servicio: servicio.nombre, hora, precio_aplicado };
+      const lista = por_fecha.get(fecha);
+      if (lista) lista.push(consumo);
+      else por_fecha.set(fecha, [consumo]);
+    }
+    if (data.length < por_pagina) return por_fecha;
+    ultimo_id = data[data.length - 1].id;
+  }
+}
+
 const bucketFotos = 'justificaciones-fotos';
 const maxFotoBytes = 3 * 1024 * 1024;
 const firmaJpeg = [0xff, 0xd8, 0xff];
@@ -112,6 +137,18 @@ const catalogos = {
     campos: 'id,nombre,hora1_e,hora1_s,hora2_e,hora2_s',
     requeridos: ['nombre', 'hora1_e', 'hora1_s'],
     editar: { nombre, hora1_e: hora, hora1_s: hora, hora2_e: hora_opcional, hora2_s: hora_opcional },
+  },
+  servicios: {
+    tabla: 'servicio',
+    campos: 'id,nombre,descripcion,precio,hora,estado',
+    requeridos: ['nombre'],
+    editar: {
+      nombre: (valor) => texto(valor, 150),
+      descripcion: (valor) => valor === null ? null : texto(valor, 500),
+      precio: (valor) => typeof valor === 'number' && /^\d{1,8}(?:\.\d{1,2})?$/.test(String(valor)) ? valor : undefined,
+      hora: hora_opcional,
+      estado: (valor) => typeof valor === 'boolean' ? valor : undefined,
+    },
   },
 } as const satisfies Record<string, {
   tabla: string;
@@ -264,16 +301,55 @@ Deno.serve(async (request) => {
       if (fallo?.code === 'PGRST202') return error('Aplica calendario-asistencia-empleado.sql en Supabase', 500);
       if (fallo) return error('No se pudo consultar el calendario de asistencia', 500);
       if (!data) return error('Sesión inválida', 401);
-      const { data: solicitudes, error: error_solicitudes } = await db.from('justificacion')
-        .select('fecha_falta,estado').eq('id_empleado', sesion.id_empleado)
-        .gte('fecha_falta', data.dias[0].fecha).lte('fecha_falta', data.dias[data.dias.length - 1].fecha);
+      const desde = data.dias[0].fecha;
+      const hasta = data.dias[data.dias.length - 1].fecha;
+      const [{ data: solicitudes, error: error_solicitudes }, consumos] = await Promise.all([
+        db.from('justificacion').select('fecha_falta,estado').eq('id_empleado', sesion.id_empleado)
+          .gte('fecha_falta', desde).lte('fecha_falta', hasta),
+        consumos_del_calendario(db, sesion.id_empleado, desde, hasta).catch(() => null),
+      ]);
       if (error_solicitudes) return error('No se pudieron consultar las justificaciones. Verifica que se aplicó justificaciones-falta.sql.', 500);
       const estados = new Map(solicitudes?.map(s => [s.fecha_falta, s.estado]));
-      const dias = data.dias.map((dia: { fecha: string }) => ({ ...dia, justificacion: estados.get(dia.fecha) ?? null }));
-      return responder({ ok: true, ...data, dias, zona_horaria });
+      const dias = data.dias.map((dia: { fecha: string }) => ({
+        ...dia, justificacion: estados.get(dia.fecha) ?? null, consumos: consumos?.get(dia.fecha) ?? [],
+      }));
+      return responder({ ok: true, ...data, dias, zona_horaria,
+        ...(consumos === null ? { error_consumos: 'No se pudieron cargar los servicios consumidos.' } : {}),
+      });
     }
 
     if (empleado.rol !== 'administrativo') return error('Se requiere el rol administrativo', 403);
+
+    if (accion === 'listar_servicios_consumidos') {
+      const { id_empleado, id_servicio, fecha_desde, fecha_hasta, antes_de } = body;
+      if (id_empleado !== undefined && !es_id(id_empleado)) return error('Número de empleado inválido', 400);
+      if (id_servicio !== undefined && !es_id(id_servicio)) return error('Servicio inválido', 400);
+      const desde = fecha_iso(fecha_desde);
+      const hasta = fecha_iso(fecha_hasta);
+      if (fecha_desde !== undefined && !desde) return error('Fecha inicial inválida', 400);
+      if (fecha_hasta !== undefined && !hasta) return error('Fecha final inválida', 400);
+      if (desde && hasta && desde > hasta) return error('La fecha inicial debe ser anterior o igual a la final', 400);
+      const cursor = es_objeto(antes_de) ? antes_de : null;
+      if (antes_de !== undefined && (!cursor || !fecha_iso(cursor.fecha) || !es_id(cursor.id))) {
+        return error('Cursor inválido', 400);
+      }
+
+      const { data, error: fallo } = await db.rpc('listar_servicios_consumidos_admin', {
+        p_id_empleado: id_empleado ?? null,
+        p_id_servicio: id_servicio ?? null,
+        p_fecha_desde: desde ?? null,
+        p_fecha_hasta: hasta ?? null,
+        p_antes_de_fecha: cursor?.fecha ?? null,
+        p_antes_de_id: cursor?.id ?? null,
+      });
+      if (fallo?.code === 'PGRST202') return error('Aplica consulta-servicios-consumidos.sql en Supabase', 500);
+      if (fallo || !Array.isArray(data)) return error('No se pudieron consultar los servicios consumidos', 500);
+      const por_pagina = 25;
+      const registros = data.slice(0, por_pagina);
+      const ultimo = registros[registros.length - 1];
+      const siguiente = data.length > por_pagina ? { id: ultimo.id, fecha: ultimo.fecha } : null;
+      return responder({ ok: true, registros, siguiente });
+    }
 
     if (accion === 'listar_asistencias') {
       const { nombre, id_empleado, fecha, antes_de } = body;
@@ -334,7 +410,7 @@ Deno.serve(async (request) => {
       return responder({ ok: true, registros: con_resultado, siguiente, zona_horaria });
     }
 
-    if (catalogo !== 'empleados' && catalogo !== 'areas' && catalogo !== 'horarios') {
+    if (catalogo !== 'empleados' && catalogo !== 'areas' && catalogo !== 'horarios' && catalogo !== 'servicios') {
       return error('Catálogo inválido', 400);
     }
     const { tabla, campos, editar, requeridos } = catalogos[catalogo];
@@ -361,6 +437,9 @@ Deno.serve(async (request) => {
       if (es_cuenta_actual) return error('No puedes borrar la cuenta con la que iniciaste sesión', 409);
       const { error: error_borrar } = await db.from(tabla).delete().eq('id', id_registro);
       if (error_borrar?.code === '23503') {
+        if (catalogo === 'servicios') {
+          return error('Este servicio tiene consumos registrados. Puedes desactivarlo para conservar el historial.', 409);
+        }
         return error(catalogo === 'empleados'
           ? 'Un vínculo impidió el borrado. Comprueba que se aplicó borrar-empleado.sql en Supabase.'
           : 'Hay empleados asignados a este registro. Reasígnalos antes de borrarlo.', 409);
