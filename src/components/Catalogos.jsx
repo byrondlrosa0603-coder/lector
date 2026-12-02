@@ -11,27 +11,22 @@ const precio_servicio = new Intl.NumberFormat('es-MX', { minimumFractionDigits: 
 export default function Catalogos() {
   const [catalogo, set_catalogo] = useState(modulos_edicion[0]);
   const web = Platform.OS === 'web';
-  const Tarjeta = web ? Pressable : View;
-  const modulos = web ? [...modulos_edicion, huellas] : modulos_edicion;
+  const modulos = web || Platform.OS === 'android' ? [...modulos_edicion, huellas] : modulos_edicion;
 
   return <View style={styles.dashboard}>
-    <View style={styles.grid}>
+    <View style={web ? styles.grid : styles.mobileTabs}>
       {modulos.map(modulo => {
-        const activo = web && modulo === catalogo;
-        return <Tarjeta key={modulo.catalogo}
-          {...(web && {
-            accessibilityRole: 'button',
-            accessibilityState: { selected: activo },
-            onPress: () => set_catalogo(modulo),
-          })}
-          style={[styles.card, web && styles.webCard, activo && styles.cardActive]}>
-          <View style={styles.badge}><Text style={styles.badgeText}>{modulo.sigla}</Text></View>
-          <Text accessibilityRole={web ? undefined : 'header'} style={[styles.cardTitle, activo && styles.cardTitleActive]}>{modulo.titulo}</Text>
-          <Text style={styles.cardDescription}>{modulo.descripcion}</Text>
-        </Tarjeta>;
+        const activo = modulo === catalogo;
+        return <Pressable key={modulo.catalogo} accessibilityRole="button" accessibilityLabel={modulo.titulo}
+          accessibilityState={{ selected: activo }} onPress={() => set_catalogo(modulo)}
+          style={[web ? styles.card : styles.mobileTab, activo && styles.cardActive]}>
+          {web && <View style={styles.badge}><Text style={styles.badgeText}>{modulo.sigla}</Text></View>}
+          <Text style={[web ? styles.cardTitle : styles.tabTitle, activo && styles.cardTitleActive]}>{modulo.titulo}</Text>
+          {web && <Text style={styles.cardDescription}>{modulo.descripcion}</Text>}
+        </Pressable>;
       })}
     </View>
-    {web && (catalogo === huellas ? <PanelHuellas /> : <ListaCatalogo key={catalogo.catalogo} modulo={catalogo} />)}
+    {catalogo === huellas ? <PanelHuellas /> : <ListaCatalogo key={catalogo.catalogo} modulo={catalogo} />}
   </View>;
 }
 
@@ -197,8 +192,11 @@ function periodo(entrada, salida) {
 const styles = StyleSheet.create({
   dashboard: { gap: 22 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 16 },
-  card: { flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e3eafa', borderRadius: 20, padding: 20 },
-  webCard: { flexBasis: 160 },
+  card: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e3eafa', borderRadius: 20, padding: 20 },
+  mobileTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  mobileTab: { justifyContent: 'center', alignItems: 'center', minHeight: 44, paddingHorizontal: 12, paddingVertical: 6,
+    backgroundColor: '#fff', borderWidth: 1, borderColor: '#e3eafa', borderRadius: 10 },
+  tabTitle: { color: '#33435c', fontSize: 14, fontWeight: '600' },
   cardActive: { borderColor: '#7aa5ff', backgroundColor: '#f0f5ff' },
   badge: { alignSelf: 'flex-start', minWidth: 40, padding: 10, borderRadius: 12, backgroundColor: '#edf4ff', alignItems: 'center' },
   badgeText: { fontSize: 11, fontWeight: '700', color: '#2563eb' },

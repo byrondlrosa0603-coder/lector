@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { listar_catalogo_completo } from '../services/login';
 import { direccion_lector, enviar_orden_lector, estado_lector } from '../services/lector-wifi';
 import { useSession } from '../use-session';
+import { BotonFormulario, SelectorReferencia } from './EdicionCatalogo';
 
 const estados = {
   pendiente: ['Solicitud pendiente', 'Conecta el lector para continuar.'],
@@ -101,8 +102,7 @@ export default function PanelHuellas() {
     set_intento(actual => actual + 1);
   }
 
-  function registrar(event) {
-    event.preventDefault();
+  function registrar() {
     if (!lector || (!por_sincronizar && !(cambio ? lector_correcto : elegido))) return;
     ejecutar('capturando', async signal => {
       set_paso(null);
@@ -163,7 +163,7 @@ export default function PanelHuellas() {
   return <View style={styles.panel}>
     <Text style={styles.eyebrow}>ASISTENCIA</Text>
     <Text accessibilityRole="header" style={styles.titulo}>Huellas registradas</Text>
-    <Text style={styles.descripcion}>Conecta el ESP32 a la misma red Wi-Fi que esta computadora.</Text>
+    <Text style={styles.descripcion}>Para registrar o modificar huellas, conecta este dispositivo a la misma red Wi-Fi que el ESP32 y pulsa A en el teclado del lector.</Text>
     {cargando ? <View style={styles.cargando} accessibilityLiveRegion="polite">
       <ActivityIndicator size="small" color="#2563eb" />
       <Text style={styles.descripcion}>Cargando empleados y lectores…</Text>
@@ -185,25 +185,26 @@ export default function PanelHuellas() {
                 {huella.estado === false ? ' · Inactiva' : ''}
               </Text>
             </View>
-            <div style={html.acciones}>
-              <button type="button" disabled={ocupado || Boolean(por_sincronizar) || !vinculada} style={html.secundario}
-                onClick={() => { set_error(''); set_cambio({ operacion: 'reemplazar', huella }); }}>Modificar</button>
-              <button type="button" disabled={ocupado || Boolean(por_sincronizar) || !vinculada} style={html.peligro}
-                onClick={() => { set_error(''); set_cambio({ operacion: 'borrar', huella }); }}>Borrar</button>
-            </div>
+            <View style={styles.acciones}>
+              <BotonFormulario texto="Modificar" deshabilitado={ocupado || Boolean(por_sincronizar) || !vinculada}
+                ejecutar={() => { set_error(''); set_cambio({ operacion: 'reemplazar', huella }); }} />
+              <BotonFormulario texto="Borrar" deshabilitado={ocupado || Boolean(por_sincronizar) || !vinculada}
+                ejecutar={() => { set_error(''); set_cambio({ operacion: 'borrar', huella }); }} />
+            </View>
           </View>;
         }) : <Text style={styles.detalle}>Todavía no hay huellas registradas.</Text>}
       </View>
-      <div style={html.acciones}>
-        <label style={html.etiqueta}>
-          IP del lector
-          <input value={ip} disabled={ocupado} placeholder="192.168.1.25" inputMode="decimal" style={html.selector}
-            onChange={event => { set_ip(event.target.value); set_lector(null); }} />
-        </label>
-        <button type="button" disabled={ocupado || !ip.trim()} style={html.secundario} onClick={conectar}>
-          {operacion === 'conectando' ? 'Conectando…' : 'Conectar lector'}
-        </button>
-      </div>
+      <View style={styles.acciones}>
+        <View style={styles.campo}>
+          <Text style={styles.etiqueta}>IP del lector</Text>
+          <TextInput accessibilityLabel="IP del lector" value={ip} editable={!ocupado} placeholder="192.168.1.25"
+            inputMode="url" autoCapitalize="none" autoCorrect={false} placeholderTextColor="#64748b" style={styles.entrada}
+            returnKeyType="go" onSubmitEditing={ip.trim() && !ocupado ? conectar : undefined}
+            onChangeText={valor => { set_ip(valor); set_lector(null); }} />
+        </View>
+        <BotonFormulario texto={operacion === 'conectando' ? 'Conectando…' : 'Conectar lector'}
+          deshabilitado={ocupado || !ip.trim()} ejecutar={conectar} />
+      </View>
       {lector ? <Text style={styles.detalle}>Conectado a {lector.nombre} · {lector.identificador}</Text> : null}
       {cambio && !por_sincronizar ? <View style={styles.estado}>
         <Text style={styles.estadoTitulo}>{borrando ? 'Borrar' : 'Reemplazar'} huella de {nombre_empleado(datos.empleados, cambio.huella.id_empleado)}</Text>
@@ -214,32 +215,32 @@ export default function PanelHuellas() {
             : `Conecta el lector ${datos.lectores.find(item => item.id === cambio.huella.id_dispositivo)?.nombre ?? `#${cambio.huella.id_dispositivo}`}.`}
         </Text> : null}
       </View> : null}
-      <form onSubmit={registrar} style={html.acciones}>
-        {!por_sincronizar && !cambio && <label style={html.etiqueta}>
-          Empleado
-          <select value={seleccion} disabled={ocupado || !lector} required style={html.selector}
+      <View style={styles.acciones}>
+        {!por_sincronizar && !cambio && <View style={styles.campo}>
+          <Text style={styles.etiqueta}>Empleado</Text>
+          {Platform.OS === 'web' ? <select aria-label="Empleado" value={seleccion} disabled={ocupado || !lector} style={selectorWeb}
             onChange={event => set_seleccion(event.target.value)}>
             <option value="">Selecciona a un empleado</option>
             {elegibles.map(empleado => <option key={empleado.id} value={empleado.id}>
               #{empleado.id} · {[empleado.nombre, empleado.apellido].filter(Boolean).join(' ')}
             </option>)}
-          </select>
-        </label>}
-        {cambio && !por_sincronizar && <button type="button" style={html.secundario} disabled={ocupado}
-          onClick={() => { set_cambio(null); set_error(''); }}>Cancelar</button>}
-        <button type="submit" disabled={!puede_capturar} style={{ ...(borrando && !por_sincronizar ? html.confirmarBorrado : html.primario),
-          opacity: puede_capturar ? 1 : 0.55 }}>
-          {operacion === 'capturando' ? 'Procesando…' : por_sincronizar ? 'Sincronizar captura'
-            : borrando ? 'Confirmar borrado' : cambio ? 'Reemplazar huella' : 'Solicitar captura'}
-        </button>
-      </form>
+          </select> : <SelectorReferencia etiqueta="Empleado" valor={seleccion} cambiar={set_seleccion}
+            deshabilitado={ocupado || !lector || !elegibles.length} opciones={elegibles.map(empleado =>
+              [String(empleado.id), `#${empleado.id} · ${[empleado.nombre, empleado.apellido].filter(Boolean).join(' ')}`])} />}
+        </View>}
+        {cambio && !por_sincronizar && <BotonFormulario texto="Cancelar" deshabilitado={ocupado}
+          ejecutar={() => { set_cambio(null); set_error(''); }} />}
+        <BotonFormulario principal peligro={borrando && !por_sincronizar} deshabilitado={!puede_capturar}
+          ejecutar={registrar} texto={operacion === 'capturando' ? 'Procesando…' : por_sincronizar ? 'Sincronizar captura'
+            : borrando ? 'Confirmar borrado' : cambio ? 'Reemplazar huella' : 'Solicitar captura'} />
+      </View>
       {!datos.lectores.length ? <Text style={styles.descripcion}>Da de alta un lector activo en Supabase.</Text> : null}
       {!elegibles.length && !cambio && !por_sincronizar
         ? <Text style={styles.descripcion}>No hay empleados activos pendientes de registrar.</Text> : null}
     </>}
     {error ? <View style={styles.error}>
       <Text accessibilityRole="alert" style={styles.errorTexto}>{error}</Text>
-      <button type="button" disabled={ocupado} style={html.secundario} onClick={recargar}>Actualizar lista</button>
+      <BotonFormulario texto="Actualizar lista" deshabilitado={ocupado} ejecutar={recargar} />
     </View> : null}
     {solicitud ? <View accessibilityLiveRegion="polite" style={styles.estado}>
       <Text style={styles.estadoTitulo}>{titulo_estado}</Text>
@@ -264,19 +265,15 @@ const styles = StyleSheet.create({
   fila: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
     gap: 8, padding: 10, borderRadius: 8, backgroundColor: '#f7faff' },
   filaSeleccionada: { backgroundColor: '#eaf2ff' },
-  datosFila: { gap: 4, flex: 1, minWidth: 180 },
+  datosFila: { gap: 4, flexGrow: 1, flexShrink: 1, flexBasis: 180, minWidth: 0 },
+  acciones: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10 },
+  campo: { flexGrow: 1, flexShrink: 1, flexBasis: 230, minWidth: 0, gap: 6 },
+  etiqueta: { color: '#33435c', fontSize: 13, fontWeight: '600' },
+  entrada: { minHeight: 44, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: '#dbe5f5',
+    backgroundColor: '#f8faff', color: '#142745', fontSize: 14 },
   error: { padding: 12, borderRadius: 10, backgroundColor: '#fef1f1', gap: 8, alignItems: 'flex-start' },
   errorTexto: { fontSize: 13, lineHeight: 20, color: '#a61b30' },
 });
 
-const boton = { border: 0, borderRadius: 10, minHeight: 42, padding: '10px 14px', font: 'inherit', fontWeight: 600, cursor: 'pointer' };
-const html = {
-  etiqueta: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, flex: '1 1 230px', color: '#33435c', fontSize: 13, fontWeight: 600 },
-  selector: { minWidth: 0, minHeight: 42, borderRadius: 10, border: '1px solid #dbe5f5',
-    backgroundColor: '#f8faff', color: '#142745', padding: '8px 10px', font: 'inherit', fontWeight: 400 },
-  acciones: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10 },
-  primario: { ...boton, color: '#fff', backgroundColor: '#2563eb' },
-  secundario: { ...boton, color: '#2458c0', backgroundColor: '#edf4ff' },
-  peligro: { ...boton, color: '#a61b30', backgroundColor: '#fef1f1' },
-  confirmarBorrado: { ...boton, color: '#fff', backgroundColor: '#a61b30' },
-};
+const selectorWeb = { minWidth: 0, minHeight: 44, borderRadius: 10, border: '1px solid #dbe5f5',
+  backgroundColor: '#f8faff', color: '#142745', padding: '8px 10px', font: 'inherit' };

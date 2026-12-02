@@ -1,3 +1,6 @@
+import { fetch as fetchLector } from 'expo/fetch';
+import { Platform } from 'react-native';
+
 export function direccion_lector(ip) {
   const partes = ip.trim().split('.');
   if (partes.length !== 4 || partes.some(p => !/^(0|[1-9]\d{0,2})$/.test(p) || Number(p) > 255)) {
@@ -16,11 +19,11 @@ async function consultar_lector(direccion, ruta, signal, orden) {
   if (signal.aborted) cancelar();
   else signal.addEventListener('abort', cancelar, { once: true });
   const timer = setTimeout(cancelar, 9000);
+  let respuesta;
   try {
-    const respuesta = await fetch(direccion + ruta, {
-      targetAddressSpace: 'local',
+    respuesta = await fetchLector(direccion + ruta, {
+      ...(Platform.OS === 'web' ? { targetAddressSpace: 'local', cache: 'no-store' } : {}),
       credentials: 'omit',
-      cache: 'no-store',
       redirect: 'error',
       signal: controller.signal,
       ...(orden ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(orden) } : {}),
@@ -30,8 +33,9 @@ async function consultar_lector(direccion, ruta, signal, orden) {
     return datos;
   } catch (error) {
     if (signal.aborted) throw error;
-    if (controller.signal.aborted || error instanceof TypeError) {
-      throw new Error('No se pudo contactar al ESP32. Revisa la IP, la red Wi-Fi y el permiso de red local del navegador.');
+    if (controller.signal.aborted || !respuesta) {
+      const permiso = Platform.OS === 'web' ? ' Comprueba también el permiso de red local del navegador.' : '';
+      throw new Error('No se pudo contactar al ESP32. Revisa la IP y que ambos dispositivos estén en la misma red Wi-Fi.' + permiso);
     }
     throw error;
   } finally {

@@ -28,16 +28,13 @@ export default function PortalScreen() {
   const justificar_falta = fecha && !fecha_falta.startsWith('0000') && Number.isFinite(fecha.getTime()) &&
     fecha.toISOString().slice(0, 10) === fecha_falta;
   const android = Platform.OS === 'android';
-  const subtitulo_editar = Platform.OS === 'web'
-    ? 'Administra el personal, las áreas y los horarios del centro de trabajo.'
-    : 'Módulos previstos para consultar y editar datos.';
   const nombre = `${empleado.nombre} ${empleado.apellido ?? ''}`.trim();
   const iniciales = `${empleado.nombre?.[0] ?? ''}${empleado.apellido?.[0] ?? ''}`.toUpperCase();
   return <View style={styles.page}>
     <Text style={styles.eyebrow}>{nombre_rol(empleado.rol).toUpperCase()} / {opcion.titulo.toUpperCase()}</Text>
     <Text accessibilityRole="header" style={styles.heading}>{inicio ? 'Mi perfil' : opcion.titulo}</Text>
     <Text style={styles.subtitle}>{inicio ? 'Consulta tus datos y tu historial de asistencia.'
-      : editar ? subtitulo_editar
+      : editar ? 'Administra el personal, las áreas y los horarios del centro de trabajo.'
       : asistencias_admin ? 'Consulta las entradas y salidas del personal.'
       : asistencia_personal ? 'Consulta tus asistencias, retrasos y faltas por día.'
       : servicios ? 'Administra el catálogo y consulta los servicios consumidos.'

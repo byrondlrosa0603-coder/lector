@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSession } from '../use-session';
-import { listar_catalogo_completo } from '../services/login';
+import { es_fecha_iso, listar_catalogo_completo } from '../services/login';
 
 const nombre = { campo: 'nombre', etiqueta: 'Nombre', required: true, maxLength: 100 };
 const campos = {
@@ -44,6 +44,7 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
   const { accion, registro, estado } = operacion;
   const catalogo = modulo.catalogo;
   const servicios = catalogo === 'servicios';
+  const usar_controles_nativos = servicios || Platform.OS !== 'web';
   const crear = accion === 'crear';
   const borrar = accion === 'borrar';
   const cambiar_estado = typeof estado === 'boolean';
@@ -94,8 +95,17 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
     if (cambiar_estado) {
       solicitud.datos = { estado };
     } else if (!borrar) {
-      if (servicios && !valores.nombre.trim()) {
-        set_error('Escribe el nombre del servicio.');
+      const faltante = formulario.find(({ campo, required }) => required && !valores[campo].trim());
+      if (faltante) {
+        set_error(servicios ? 'Escribe el nombre del servicio.' : `Completa el campo «${faltante.etiqueta}».`);
+        return;
+      }
+      if (crear && catalogo === 'empleados' && valores.password.length < 8) {
+        set_error('La contraseña inicial debe tener al menos 8 caracteres.');
+        return;
+      }
+      if (valores.fecha_alta && !es_fecha_iso(valores.fecha_alta.trim())) {
+        set_error('Escribe una fecha de alta válida en formato AAAA-MM-DD.');
         return;
       }
       const datos = {};
@@ -156,27 +166,35 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
           {faltan_referencias ? <Text accessibilityRole={error_referencias ? 'alert' : undefined} style={styles.help}>
             {error_referencias || (referencias_vacias ? 'Primero registra al menos un área y un horario.' : 'Cargando áreas y horarios…')}
           </Text> : null}
-          {error_referencias ? <button type="button" style={html.secondary} onClick={() => {
+          {error_referencias ? <BotonFormulario texto="Reintentar listas" ejecutar={() => {
             set_error_referencias('');
             set_intento(actual => actual + 1);
-          }}>Reintentar listas</button> : null}
-          {servicios ? <View style={styles.serviceForm}>
-            {!borrar && !cambiar_estado && formulario.map(({ campo, etiqueta, opciones, ...definicion }) =>
-              <View key={campo} style={styles.field}>
+          }} /> : null}
+          {usar_controles_nativos ? <View style={styles.serviceForm}>
+            {!borrar && !cambiar_estado && formulario.map(({ campo, etiqueta, opciones, referencia, ...definicion }) => {
+              const bloqueado = guardando || (cuenta_actual && ['rol', 'estado'].includes(campo));
+              const cambiar = valor => set_valores(actual => ({ ...actual, [campo]: valor }));
+              return <View key={campo} style={styles.field}>
                 <Text style={styles.fieldLabel}>{etiqueta}</Text>
-                {opciones ? <View style={styles.serviceActions}>
-                  {opciones.map(([valor, texto]) => <BotonServicio key={valor} texto={texto} seleccionado={valores[campo] === valor}
-                    deshabilitado={guardando} ejecutar={() => set_valores(actual => ({ ...actual, [campo]: valor }))} />)}
+                {referencia ? <SelectorReferencia etiqueta={etiqueta} opciones={referencias?.[referencia] ?? []}
+                  valor={valores[campo]} cambiar={cambiar} deshabilitado={bloqueado || !referencias} />
+                : opciones ? <View style={styles.serviceActions}>
+                  {opciones.map(([valor, texto]) => <BotonFormulario key={valor} texto={texto} seleccionado={valores[campo] === valor}
+                    deshabilitado={bloqueado} ejecutar={() => cambiar(valor)} />)}
                 </View> : <TextInput accessibilityLabel={etiqueta} style={[styles.fieldInput, campo === 'descripcion' && styles.descriptionInput]}
-                  value={valores[campo]} editable={!guardando} placeholder={definicion.placeholder} placeholderTextColor="#64748b"
+                  value={valores[campo]} editable={!bloqueado} placeholder={definicion.type === 'date' ? 'AAAA-MM-DD' : definicion.placeholder}
+                  placeholderTextColor="#64748b" secureTextEntry={campo === 'password'}
+                  autoCapitalize={campo === 'correo' || campo === 'password' ? 'none' : undefined}
+                  autoCorrect={campo === 'correo' || campo === 'password' ? false : undefined}
+                  autoComplete={definicion.autoComplete}
                   maxLength={definicion.maxLength} inputMode={definicion.inputMode} multiline={campo === 'descripcion'}
-                  onChangeText={valor => set_valores(actual => ({ ...actual, [campo]: valor }))} />}
-              </View>
-            )}
+                  onChangeText={cambiar} />}
+              </View>;
+            })}
             {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
             <View style={styles.serviceActions}>
-              <BotonServicio texto="Cancelar" ejecutar={cerrar} deshabilitado={guardando} />
-              <BotonServicio texto={guardando ? 'Procesando…' : borrar ? 'Borrar definitivamente' : cambiar_estado ? verbo_estado : 'Guardar'}
+              <BotonFormulario texto="Cancelar" ejecutar={cerrar} deshabilitado={guardando} />
+              <BotonFormulario texto={guardando ? 'Procesando…' : borrar ? 'Borrar definitivamente' : cambiar_estado ? verbo_estado : 'Guardar'}
                 ejecutar={() => enviar()} deshabilitado={impedir_envio} principal peligro={borrar} />
             </View>
           </View> : <form onSubmit={enviar} style={html.form} autoComplete="off">
@@ -215,7 +233,21 @@ export default function EdicionCatalogo({ modulo, operacion, onCerrar, onGuardad
   </Modal>;
 }
 
-function BotonServicio({ texto, ejecutar, deshabilitado, seleccionado, principal, peligro }) {
+export function SelectorReferencia({ etiqueta, opciones, valor, cambiar, deshabilitado }) {
+  const [abierto, set_abierto] = useState(false);
+  const actual = opciones.find(([id]) => id === valor);
+  return <View style={styles.field}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${etiqueta}: ${actual?.[1] ?? 'Seleccionar'}`}
+      accessibilityState={{ disabled: deshabilitado, expanded: abierto }} disabled={deshabilitado}
+      onPress={() => set_abierto(!abierto)} style={[styles.fieldInput, styles.selector]}>
+      <Text style={styles.fieldLabel}>{actual?.[1] ?? `Seleccionar ${etiqueta.toLowerCase()}`} ▾</Text>
+    </Pressable>
+    {abierto && opciones.map(([id, texto]) => <BotonFormulario key={id} texto={texto} seleccionado={id === valor}
+      deshabilitado={deshabilitado} ejecutar={() => { cambiar(id); set_abierto(false); }} />)}
+  </View>;
+}
+
+export function BotonFormulario({ texto, ejecutar, deshabilitado, seleccionado, principal, peligro }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled: deshabilitado, selected: seleccionado }}
     disabled={deshabilitado} onPress={ejecutar}
     style={({ pressed }) => [styles.serviceButton, (principal || seleccionado) && styles.servicePrimary,
@@ -237,6 +269,7 @@ const styles = StyleSheet.create({
   fieldLabel: { color: '#33435c', fontSize: 13, fontWeight: '600' },
   fieldInput: { minHeight: 44, borderRadius: 10, borderWidth: 1, borderColor: '#dbe5f5',
     backgroundColor: '#f8faff', color: '#142745', paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
+  selector: { justifyContent: 'center' },
   descriptionInput: { minHeight: 72, textAlignVertical: 'top' },
   serviceActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   serviceButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 10, backgroundColor: '#edf4ff' },

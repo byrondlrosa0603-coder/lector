@@ -29,7 +29,8 @@
         "cameraPermission": false,
         "microphonePermission": false
       }],
-      "expo-router"
+      "expo-router",
+      ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]
     ]
   }
 }

@@ -72,7 +72,7 @@ El APK incluye el código de la aplicación y usa la firma de prueba que trae la
 2. Abre [RegistroHuellasWifi.ino](esp32/RegistroHuellasWifi/RegistroHuellasWifi.ino). Para configurarlo con tus datos, guarda una copia local en una carpeta llamada `RegistroHuellasWifi` y completa `WIFI_SSID`, `WIFI_PASSWORD`, `ID_LECTOR` y `CLAVE_LECTOR` al inicio del archivo. Usa el identificador del lector registrado y la clave original asociada a ese identificador en el secreto `HUELLAS_WIFI_CLAVES` de Supabase.
 3. Conecta el TX del AS608 al GPIO 16 del ESP32 y el RX al GPIO 17, con tierra común y la alimentación correspondiente al módulo. Los pines se configuran en `PIN_RX_AS608` y `PIN_TX_AS608`.
 4. Conecta el ESP32 por USB, selecciona su placa y puerto en Arduino IDE y pulsa **Verificar** para compilar. Después pulsa **Subir**. Abre el **Monitor serie** a `115200` baudios y copia la dirección que aparece junto a `IP del lector`.
-5. Abre la web desde una computadora conectada a la misma red Wi-Fi que el lector. Inicia sesión con una cuenta administrativa, entra en **Editar → Huellas**, pega la IP y pulsa **Conectar lector**. Selecciona un empleado y pulsa **Solicitar captura** para probar el registro.
+5. Abre la app de Android o el portal web e inicia sesión con una cuenta administrativa. En **Editar → Huellas** puedes consultar las huellas registradas. Para registrar una, conecta el teléfono o la computadora a la misma red Wi-Fi que el ESP32, pulsa **A** en el teclado del lector, escribe su IP en el portal y pulsa **Conectar lector**. Selecciona al empleado, pulsa **Solicitar captura** y sigue las indicaciones en el AS608.
 
 ## Habilitar el modo B de asistencia
 
