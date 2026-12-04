@@ -1,11 +1,13 @@
 #include <Arduino.h>
 #include <Adafruit_Fingerprint.h>
 #include <ArduinoJson.h>
+#include <ESP32Servo.h>
 #include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include <sys/time.h>
 #include <time.h>
 #include <esp_random.h>
 #include <mbedtls/gcm.h>
@@ -29,13 +31,27 @@ constexpr int PIN_RGB_ROJO = 21;
 constexpr int PIN_RGB_VERDE = 22;
 constexpr int PIN_RGB_AZUL = 23;
 constexpr bool RGB_ANODO_COMUN = false; // true si la pata común está conectada a 3V3.
+constexpr int PIN_SERVO_PUERTA = 4;
+constexpr int PIN_SENSOR_PUERTA = 34; // Requiere una resistencia externa a 3V3.
+constexpr int NIVEL_PUERTA_CERRADA = LOW; // Cambia a HIGH si el contacto se abre al acercar el imán.
 
 // HTTPS del proyecto. La autenticación privada usa la clave individual del lector.
 constexpr char URL_ASISTENCIA[] = "https://yoimzmmxvttomyeixjmn.supabase.co/functions/v1/registrar-asistencia";
 constexpr char API_PUBLICA[] = "sb_publishable_V4GOMrFOAC9xVELTizPVYA_nrDC73bQ";
+// Completa el token solo en tu copia local. Deja el token vacío para desactivar la telemetría.
+constexpr char URL_THINGSBOARD[] = "https://thingsboard.cloud";
+constexpr char TOKEN_THINGSBOARD[] = "6iW8wvAodu1s8w9URWRW";
+
 // Raices de confianza incluidas en el nucleo Arduino-ESP32.
 extern const uint8_t certificadosIntegradosInicio[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t certificadosIntegradosFin[] asm("_binary_x509_crt_bundle_end");
+
+void configurarTls(WiFiClientSecure& tls) {
+  const size_t tamanoBundle = reinterpret_cast<uintptr_t>(certificadosIntegradosFin) -
+                              reinterpret_cast<uintptr_t>(certificadosIntegradosInicio);
+  tls.setCACertBundle(certificadosIntegradosInicio, tamanoBundle);
+  tls.setHandshakeTimeout(5);
+}
 
 // Encapsula el UART. Las futuras acciones del ESP32 pueden reutilizar este sensor.
 class SensorHuellas {
@@ -308,11 +324,206 @@ public:
   const char* indicacion() const { return paso; }
 };
 
+class ContactoPuerta {
+  static constexpr uint32_t ESTABILIDAD_MS = 50;
+
+  int lecturaAnterior = HIGH;
+  uint32_t ultimoCambio = 0;
+  bool estable = false;
+  bool cerrada = false;
+
+public:
+  void iniciar() {
+    pinMode(PIN_SENSOR_PUERTA, INPUT);
+    lecturaAnterior = digitalRead(PIN_SENSOR_PUERTA);
+    ultimoCambio = millis();
+  }
+
+  void atender() {
+    const int lectura = digitalRead(PIN_SENSOR_PUERTA);
+    const uint32_t ahora = millis();
+    if (lectura != lecturaAnterior) {
+      lecturaAnterior = lectura;
+      ultimoCambio = ahora;
+      return;
+    }
+    if (ahora - ultimoCambio < ESTABILIDAD_MS) return;
+    const bool estaCerrada = lectura == NIVEL_PUERTA_CERRADA;
+    if (!estable || cerrada != estaCerrada) {
+      estable = true;
+      cerrada = estaCerrada;
+      Serial.printf("Sensor de puerta: %s.\n", estado());
+    }
+  }
+
+  const char* estado() const {
+    if (!estable) return "desconocida";
+    return cerrada ? "cerrada" : "abierta";
+  }
+};
+
+class PuertaServo {
+  enum class Estado { Cerrada, Abriendo, Abierta, Cerrando };
+  static constexpr int ANGULO_CERRADA = 0;
+  static constexpr int ANGULO_ABIERTA = 120;
+  static constexpr uint32_t PASO_MS = 20;
+  static constexpr uint32_t ABIERTA_MS = 3000;
+
+  Servo servo;
+  Estado estado = Estado::Cerrada;
+  int angulo = ANGULO_CERRADA;
+  uint32_t ultimoCambio = 0;
+
+public:
+  void iniciar() {
+    servo.setPeriodHertz(50);
+    servo.attach(PIN_SERVO_PUERTA, 1000, 2000);
+    if (servo.attached()) {
+      servo.write(ANGULO_CERRADA);
+    } else {
+      Serial.println("No se pudo configurar el servo de la puerta.");
+    }
+  }
+
+  void abrir() {
+    if (!servo.attached() || estado != Estado::Cerrada) return;
+    estado = Estado::Abriendo;
+    ultimoCambio = millis();
+  }
+
+  bool aperturaActiva() const {
+    return estado == Estado::Abierta || estado == Estado::Cerrando;
+  }
+
+  bool atender() {
+    if (estado == Estado::Cerrada) return false;
+    const uint32_t ahora = millis();
+    if (estado == Estado::Abierta) {
+      if (ahora - ultimoCambio < ABIERTA_MS) return true;
+      estado = Estado::Cerrando;
+    } else if (ahora - ultimoCambio < PASO_MS) {
+      return true;
+    }
+
+    ultimoCambio = ahora;
+    if (estado == Estado::Abriendo) {
+      servo.write(++angulo);
+      if (angulo == ANGULO_ABIERTA) {
+        estado = Estado::Abierta;
+        Serial.println("Servo abierto: 120 grados.");
+      }
+    } else {
+      servo.write(--angulo);
+      if (angulo == ANGULO_CERRADA) {
+        estado = Estado::Cerrada;
+        Serial.println("Servo cerrado: 0 grados.");
+      }
+    }
+    return estado != Estado::Cerrada;
+  }
+};
+
+class TelemetriaThingsBoard {
+  struct Lectura {
+    const char* estadoPuerta;
+    char modo;
+    bool huellaAceptada;
+    uint64_t instanteMs;
+  };
+  static constexpr size_t CAPACIDAD = 16;
+  static constexpr uint32_t INTERVALO_LECTURA_MS = 60000;
+  static constexpr uint32_t INTERVALO_ENVIO_MS = 1000;
+  static constexpr uint32_t INTERVALO_REINTENTO_MS = 15000;
+  static constexpr int SIN_INTENTOS = INT32_MIN;
+
+  String url;
+  Lectura pendientes[CAPACIDAD]{};
+  size_t primera = 0, cantidad = 0;
+  const char* ultimaPuerta = nullptr;
+  char ultimoModo = '\0';
+  uint32_t ultimaLectura = 0, ultimoEnvio = 0;
+  int ultimoCodigo = SIN_INTENTOS;
+
+  void quitarPrimera() {
+    primera = (primera + 1) % CAPACIDAD;
+    --cantidad;
+  }
+
+  int enviar(const Lectura& lectura) {
+    const char modo[] = {lectura.modo, '\0'};
+    JsonDocument datos;
+    datos["ts"] = lectura.instanteMs;
+    JsonObject valores = datos["values"].to<JsonObject>();
+    valores["estado_puerta"] = lectura.estadoPuerta;
+    valores["modo"] = modo;
+    if (lectura.huellaAceptada) valores["huella_aceptada"] = true;
+    String cuerpo;
+    if (datos.overflowed() || serializeJson(datos, cuerpo) != measureJson(datos)) return 0;
+
+    WiFiClientSecure tls;
+    configurarTls(tls);
+    HTTPClient http;
+    http.setConnectTimeout(2000);
+    http.setTimeout(2500);
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    if (!http.begin(tls, url)) return 0;
+    http.addHeader("Content-Type", "application/json");
+    const int codigo = http.POST(cuerpo);
+    http.end();
+    return codigo;
+  }
+
+public:
+  void iniciar() {
+    if (!TOKEN_THINGSBOARD[0]) return;
+    if (strncmp(URL_THINGSBOARD, "https://", 8) != 0 || !URL_THINGSBOARD[8]) {
+      Serial.println("ThingsBoard requiere una URL HTTPS.");
+      return;
+    }
+    url = URL_THINGSBOARD;
+    if (url.endsWith("/")) url.remove(url.length() - 1);
+    url += "/api/v1/";
+    url += TOKEN_THINGSBOARD;
+    url += "/telemetry";
+  }
+
+  void registrar(const char* estadoPuerta, char modo, bool huellaAceptada) {
+    if (!url.length()) return;
+    const uint32_t ahora = millis();
+    if (!huellaAceptada && ultimaPuerta && strcmp(ultimaPuerta, estadoPuerta) == 0 && ultimoModo == modo &&
+        ahora - ultimaLectura < INTERVALO_LECTURA_MS) return;
+    timeval reloj{};
+    if (gettimeofday(&reloj, nullptr) != 0 || reloj.tv_sec < 1700000000) return;
+    const uint64_t instanteMs = uint64_t(reloj.tv_sec) * 1000 + reloj.tv_usec / 1000;
+    // Conserva las lecturas más recientes si la cola se llena durante una desconexión.
+    if (cantidad == CAPACIDAD) quitarPrimera();
+    pendientes[(primera + cantidad) % CAPACIDAD] = {estadoPuerta, modo, huellaAceptada, instanteMs};
+    ++cantidad;
+    ultimaPuerta = estadoPuerta;
+    ultimoModo = modo;
+    ultimaLectura = ahora;
+  }
+
+  void atender() {
+    if (!cantidad || WiFi.status() != WL_CONNECTED) return;
+    const uint32_t intervalo = ultimoCodigo == 200 ? INTERVALO_ENVIO_MS : INTERVALO_REINTENTO_MS;
+    if (ultimoCodigo != SIN_INTENTOS && millis() - ultimoEnvio < intervalo) return;
+    const int codigo = enviar(pendientes[primera]);
+    ultimoEnvio = millis();
+    if (codigo != ultimoCodigo) {
+      if (codigo == 200) Serial.println("ThingsBoard: telemetría recibida.");
+      else Serial.printf("ThingsBoard: envío pendiente (código %d).\n", codigo);
+      ultimoCodigo = codigo;
+    }
+    if (codigo == 200) quitarPrimera();
+  }
+};
+
 class RegistroWifi {
   enum class Fase { Libre, Programada, Capturando, Recuperar, Resultado, Cerrar };
   enum class Operacion { Registrar, Reemplazar, Borrar };
   enum class Verificacion { Coincide, Libre, Desconocida };
-  enum class Modo { Huella, Asistencia, Servicios };
+  enum class Modo : char { Huella = 'A', Asistencia = 'B', Servicios = 'C' };
   struct Posicion {
     int numero = -1;
     uint8_t hash[32]{};
@@ -330,6 +541,9 @@ class RegistroWifi {
 
   WebServer servidor{80};
   SensorHuellas sensor;
+  PuertaServo puerta;
+  ContactoPuerta contactoPuerta;
+  TelemetriaThingsBoard telemetria;
   Preferences memoria;
   RegistroLocal registro{};
   Fase fase = Fase::Libre;
@@ -461,10 +675,7 @@ class RegistroWifi {
 
   int consultarLectorSupabase(const String& cuerpo, JsonDocument& respuesta) {
     WiFiClientSecure tls;
-    const size_t tamanoBundle = reinterpret_cast<uintptr_t>(certificadosIntegradosFin) -
-                                reinterpret_cast<uintptr_t>(certificadosIntegradosInicio);
-    tls.setCACertBundle(certificadosIntegradosInicio, tamanoBundle);
-    tls.setHandshakeTimeout(5);
+    configurarTls(tls);
     HTTPClient http;
     http.setConnectTimeout(4000);
     http.setTimeout(5000);
@@ -572,6 +783,7 @@ class RegistroWifi {
                       static_cast<long>(servicioSeleccionado), solicitud["id"].as<int>());
       } else {
         mostrarConfirmacionAsistencia(solicitud);
+        if (fechaHoraManual[0] == '\0') puerta.abrir();
       }
     } else if (codigo >= 400 && codigo < 500 && codigo != 408 && codigo != 429) {
       Serial.printf("%s (HTTP %d): %s\n", consumo ? "Consumo rechazado" : "Marcación rechazada",
@@ -933,6 +1145,7 @@ class RegistroWifi {
   }
 
   void informar() {
+    contactoPuerta.atender();
     if (!nonce.length() || !tiempo(venceNonce)) {
       uint8_t bytes[16];
       esp_fill_random(bytes, sizeof(bytes));
@@ -943,6 +1156,7 @@ class RegistroWifi {
     JsonDocument doc;
     doc["identificador"] = ID_LECTOR;
     doc["gestiona_credenciales"] = true;
+    doc["estado_puerta"] = contactoPuerta.estado();
     doc["nonce"] = nonce;
     if (idSolicitud.length()) doc["id_solicitud"] = idSolicitud;
     else doc["id_solicitud"] = nullptr;
@@ -1229,6 +1443,8 @@ public:
 
   void iniciar() {
     Serial.begin(115200);
+    contactoPuerta.iniciar();
+    puerta.iniciar();
     pinMode(PIN_LED_VERDE, OUTPUT);
     pinMode(PIN_LED_ROJO, OUTPUT);
     digitalWrite(PIN_LED_VERDE, LOW);
@@ -1253,6 +1469,7 @@ public:
     WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     configTzTime("UTC0", "pool.ntp.org", "time.nist.gov");
+    telemetria.iniciar();
     servidor.on("/estado", HTTP_GET, [this] { informar(); });
     servidor.on("/orden", HTTP_POST, [this] { recibirOrden(); });
     servidor.on("/orden", HTTP_OPTIONS, [this] {
@@ -1279,7 +1496,15 @@ public:
 
   void atender() {
     atenderLed();
+    contactoPuerta.atender();
     if (!listo) { delay(1000); return; }
+    const bool aperturaPrevia = puerta.aperturaActiva();
+    const bool moviendoPuerta = puerta.atender();
+    const bool aperturaActiva = puerta.aperturaActiva();
+    const char* estadoPuerta = aperturaActiva ? "abierta" : contactoPuerta.estado();
+    telemetria.registrar(estadoPuerta, static_cast<char>(modo), aperturaActiva && !aperturaPrevia);
+    // Termina el movimiento antes de iniciar otra captura o una petición de red.
+    if (moviendoPuerta) { delay(5); return; }
     atenderTeclado();
     const bool wifiConectado = WiFi.status() == WL_CONNECTED;
     if (wifiConectado) {
@@ -1309,6 +1534,10 @@ public:
       recuperar();
     } else if (fase == Fase::Cerrar) {
       cerrar();
+    }
+    if (fase == Fase::Libre && !tipoMarca && !tipoFechaManual &&
+        !idServicioTeclado && !servicioSeleccionado && !cuerpoEnvio.length()) {
+      telemetria.atender();
     }
     atenderOperacionHuella();
     delay(5);

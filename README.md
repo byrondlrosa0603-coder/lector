@@ -68,7 +68,7 @@ El APK incluye el código de la aplicación y usa la firma de prueba que trae la
 
 ## Compilar y ejecutar el lector ESP32
 
-1. Instala Arduino IDE y el paquete de placas **esp32** de Espressif. En el gestor de bibliotecas instala **Adafruit Fingerprint Sensor Library** y **ArduinoJson** versión 7. [Instalación del paquete ESP32](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
+1. Instala Arduino IDE y el paquete de placas **esp32** de Espressif. En el gestor de bibliotecas instala **Adafruit Fingerprint Sensor Library**, **ArduinoJson** versión 7 y **ESP32Servo**. [Instalación del paquete ESP32](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
 2. Abre [RegistroHuellasWifi.ino](esp32/RegistroHuellasWifi/RegistroHuellasWifi.ino). Para configurarlo con tus datos, guarda una copia local en una carpeta llamada `RegistroHuellasWifi` y completa `WIFI_SSID`, `WIFI_PASSWORD`, `ID_LECTOR` y `CLAVE_LECTOR` al inicio del archivo. Usa el identificador del lector registrado y la clave original asociada a ese identificador en el secreto `HUELLAS_WIFI_CLAVES` de Supabase.
 3. Conecta el TX del AS608 al GPIO 16 del ESP32 y el RX al GPIO 17, con tierra común y la alimentación correspondiente al módulo. Los pines se configuran en `PIN_RX_AS608` y `PIN_TX_AS608`.
 4. Conecta el ESP32 por USB, selecciona su placa y puerto en Arduino IDE y pulsa **Verificar** para compilar. Después pulsa **Subir**. Abre el **Monitor serie** a `115200` baudios y copia la dirección que aparece junto a `IP del lector`.
@@ -85,6 +85,26 @@ Para probar una fecha de 2026, usa **B → 3** para entrada manual o **B → 4**
 En el modo B, el ESP32 obtiene por HTTPS las plantillas activas asignadas al lector y las compara en la memoria temporal del AS608. La función de asistencia valida nuevamente la credencial antes de guardar la marcación.
 
 La hora de la marcación es la de recepción en PostgreSQL. Cada marcación se evalúa contra el horario asignado al empleado en la zona horaria de asistencia. La entrada se admite hasta 30 minutos antes del inicio del periodo, una vez concluido el periodo anterior. El retardo comienza después de los 10 minutos de tolerancia. Una primera entrada a las `24:00` se interpreta como inicio a medianoche, y las salidas a `24:00` cierran la jornada del día anterior. Los reintentos de red comparten un identificador. Una segunda lectura intencional del mismo tipo y periodo se guarda como duplicada y genera su incidencia.
+
+### Conectar el servo de la puerta
+
+1. Conecta la señal del servo a **GPIO 4**. La fila del teclado de las teclas **1, 2, 3 y A** usa **GPIO 13**.
+2. Alimenta el servo con una fuente externa del voltaje indicado por su modelo y une la tierra de esa fuente con **GND** del ESP32.
+3. Sube el sketch actualizado. En el modo **B**, selecciona **1** para entrada o **2** para salida y coloca una huella registrada. Cuando Supabase confirme la marcación, el servo abre de **0° a 120°**, espera **3 segundos** y regresa a **0°**. El horario de la marcación no cambia la apertura. Las pruebas con fecha manual y los modos **A** y **C** mantienen la puerta cerrada.
+
+### Conectar el sensor magnético de la puerta
+
+1. Conecta un cable del contacto a **GND** y el otro a **GPIO 34**. Coloca una resistencia de **10 kΩ** entre **GPIO 34** y **3V3** para fijar la lectura cuando el contacto se abre. [Entradas del ESP32](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/peripherals/gpio.html)
+2. Fija la pieza con cable al marco y el imán a la puerta. Alinea ambas piezas para que queden cerca al cerrar. Con el sensor desconectado, comprueba con el multímetro si hay continuidad cuando acercas el imán. Usa `NIVEL_PUERTA_CERRADA = LOW` si hay continuidad con el imán cerca, o `HIGH` si el contacto se abre al acercarlo.
+3. Sube el sketch y abre el **Monitor Serie** a **115200**. Al abrir o cerrar, el ESP32 muestra `Sensor de puerta: abierta.` o `Sensor de puerta: cerrada.` según la posición del imán. El endpoint local `/estado` incluye el campo `estado_puerta`.
+
+### Enviar telemetría a ThingsBoard
+
+1. En **Entities → Devices**, crea un dispositivo para el ESP32 y copia su **Access Token**. [Configurar un dispositivo](https://thingsboard.io/docs/getting-started/1/)
+2. En tu copia local del sketch, pon la URL HTTPS de tu servidor en `URL_THINGSBOARD` y pega ese token en `TOKEN_THINGSBOARD`. Sube el sketch y abre **Devices → tu dispositivo → Latest telemetry**. [Conexión HTTPS](https://thingsboard.io/docs/reference/http-api/getting-connected/)
+3. Busca `modo` y `estado_puerta` en **Latest telemetry**. Cuando una huella aceptada en modo **B** activa el servo y este llega a **120°**, el ESP32 registra `estado_puerta: abierta` y `huella_aceptada: true` en la misma lectura. Al terminar el movimiento, `estado_puerta` vuelve a reflejar la lectura del imán.
+
+El ESP32 toma una lectura al cambiar el estado o el modo, y una por minuto. Envía las lecturas con la hora del ESP32 cuando el lector está libre y guarda hasta 16 en memoria si el envío se demora. [Formato de telemetría](https://thingsboard.io/docs/reference/http-api/telemetry/)
 
 ## Consultar asistencias desde el portal
 
