@@ -17,8 +17,8 @@
 // Configuración del lector. Guarda tu copia configurada fuera del repositorio.
 //constexpr char WIFI_SSID[] = "INFINITUM63BA";
 //constexpr char WIFI_PASSWORD[] = "ZYV9fMyW3P";
-constexpr char WIFI_SSID[] = "EdificioN";
-constexpr char WIFI_PASSWORD[] = "";
+constexpr char WIFI_SSID[] = "INFINITUM63BA";
+constexpr char WIFI_PASSWORD[] = "ZYV9fMyW3P";
 constexpr char ID_LECTOR[] = "lector-01";
 constexpr char CLAVE_LECTOR[] = "d79aea4b37a94cd8bea5883ecaf04ec5d916f5e164bd46d699b653177648f6d5";
 constexpr int PIN_RX_AS608 = 16;
