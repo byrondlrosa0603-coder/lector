@@ -13,6 +13,10 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/sha256.h>
 #include <memory>
+#include "MonitorSerie.h"
+#include "PaginaMonitor.h"
+
+static MonitorSerie monitorSerie;
 
 // Configuración del lector. Guarda tu copia configurada fuera del repositorio.
 //constexpr char WIFI_SSID[] = "INFINITUM63BA";
@@ -173,7 +177,7 @@ private:
         if (posicion != 0 && static_cast<int>(posicion) != excluir && libre == SIN_ESPACIO) libre = posicion;
         if (static_cast<int>(posicion) == objetivo) resultado = Ocupacion::Libre;
       } else if (!(posicion == 0 && codigo == FINGERPRINT_BADLOCATION)) {
-        Serial.printf("LoadChar devolvió 0x%02x en posición %lu.\n",
+        monitorSerie.printf("LoadChar devolvió 0x%02x en posición %lu.\n",
                       static_cast<unsigned>(codigo), static_cast<unsigned long>(posicion));
         return POSICIONES_DESCONOCIDAS;
       }
@@ -228,7 +232,7 @@ public:
     for (uint32_t base = 0; base < sensor.capacity; base += 256) {
       if (!hayTiempo(plazo)) return POSICIONES_DESCONOCIDAS;
       if (!leerIndice(base / 256, indice)) {
-        Serial.println("Índice AS608 no disponible. Comprobando posiciones mediante LoadChar.");
+        monitorSerie.println("Índice AS608 no disponible. Comprobando posiciones mediante LoadChar.");
         return escanearPosiciones(plazo, excluir);
       }
       const uint32_t fin = min(base + 256, static_cast<uint32_t>(sensor.capacity));
@@ -255,7 +259,7 @@ public:
 
   const char* capturar(uint32_t plazo, uint8_t* plantilla, size_t& tamano, int coincidenciaPermitida) {
     paso = "primer_dedo";
-    Serial.println("Coloca el dedo en el AS608.");
+    monitorSerie.println("Coloca el dedo en el AS608.");
     if (!esperarDedo(true, plazo) || sensor.image2Tz(1) != FINGERPRINT_OK) return "captura_fallida";
     const uint8_t busqueda = sensor.fingerSearch(1);
     if (busqueda == FINGERPRINT_OK) {
@@ -265,10 +269,10 @@ public:
     }
 
     paso = "retirar";
-    Serial.println("Retira el dedo.");
+    monitorSerie.println("Retira el dedo.");
     if (!esperarDedo(false, plazo)) return "captura_fallida";
     paso = "segundo_dedo";
-    Serial.println("Coloca otra vez el mismo dedo.");
+    monitorSerie.println("Coloca otra vez el mismo dedo.");
     if (!esperarDedo(true, plazo) || sensor.image2Tz(2) != FINGERPRINT_OK ||
         sensor.createModel() != FINGERPRINT_OK || !hayTiempo(plazo)) return "captura_fallida";
     paso = "procesando";
@@ -352,7 +356,7 @@ public:
     if (!estable || cerrada != estaCerrada) {
       estable = true;
       cerrada = estaCerrada;
-      Serial.printf("Sensor de puerta: %s.\n", estado());
+      monitorSerie.printf("Sensor de puerta: %s.\n", estado());
     }
   }
 
@@ -381,7 +385,7 @@ public:
     if (servo.attached()) {
       servo.write(ANGULO_CERRADA);
     } else {
-      Serial.println("No se pudo configurar el servo de la puerta.");
+      monitorSerie.println("No se pudo configurar el servo de la puerta.");
     }
   }
 
@@ -410,13 +414,13 @@ public:
       servo.write(++angulo);
       if (angulo == ANGULO_ABIERTA) {
         estado = Estado::Abierta;
-        Serial.println("Servo abierto: 120 grados.");
+        monitorSerie.println("Servo abierto: 120 grados.");
       }
     } else {
       servo.write(--angulo);
       if (angulo == ANGULO_CERRADA) {
         estado = Estado::Cerrada;
-        Serial.println("Servo cerrado: 0 grados.");
+        monitorSerie.println("Servo cerrado: 0 grados.");
       }
     }
     return estado != Estado::Cerrada;
@@ -477,7 +481,7 @@ public:
   void iniciar() {
     if (!TOKEN_THINGSBOARD[0]) return;
     if (strncmp(URL_THINGSBOARD, "https://", 8) != 0 || !URL_THINGSBOARD[8]) {
-      Serial.println("ThingsBoard requiere una URL HTTPS.");
+      monitorSerie.println("ThingsBoard requiere una URL HTTPS.");
       return;
     }
     url = URL_THINGSBOARD;
@@ -511,8 +515,8 @@ public:
     const int codigo = enviar(pendientes[primera]);
     ultimoEnvio = millis();
     if (codigo != ultimoCodigo) {
-      if (codigo == 200) Serial.println("ThingsBoard: telemetría recibida.");
-      else Serial.printf("ThingsBoard: envío pendiente (código %d).\n", codigo);
+      if (codigo == 200) monitorSerie.println("ThingsBoard: telemetría recibida.");
+      else monitorSerie.printf("ThingsBoard: envío pendiente (código %d).\n", codigo);
       ultimoCodigo = codigo;
     }
     if (codigo == 200) quitarPrimera();
@@ -540,6 +544,7 @@ class RegistroWifi {
   static constexpr uint32_t REGISTRO_BORRADO = 2;
 
   WebServer servidor{80};
+  String accesoMonitor;
   SensorHuellas sensor;
   PuertaServo puerta;
   ContactoPuerta contactoPuerta;
@@ -614,11 +619,11 @@ class RegistroWifi {
   }
 
   void mostrarModo() {
-    Serial.printf("Modo: %s\n", nombreModo());
+    monitorSerie.printf("Modo: %s\n", nombreModo());
     if (modo == Modo::Asistencia) {
-      Serial.println("1 = entrada, 2 = salida, 3 = entrada manual, 4 = salida manual.");
+      monitorSerie.println("1 = entrada, 2 = salida, 3 = entrada manual, 4 = salida manual.");
     } else if (modo == Modo::Servicios) {
-      Serial.println("Escribe el ID del servicio y pulsa #. Pulsa * para borrar o cancelar.");
+      monitorSerie.println("Escribe el ID del servicio y pulsa #. Pulsa * para borrar o cancelar.");
     }
   }
 
@@ -633,7 +638,7 @@ class RegistroWifi {
 
   bool conexionLista() {
     if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) {
-      Serial.println("Espera la conexión Wi-Fi y la sincronización de la hora.");
+      monitorSerie.println("Espera la conexión Wi-Fi y la sincronización de la hora.");
       return false;
     }
     return true;
@@ -643,12 +648,12 @@ class RegistroWifi {
     if (!conexionLista()) { cancelarCaptura(); return; }
     if (!sensor.disponible()) {
       cancelarCaptura();
-      Serial.println("El AS608 no responde.");
+      monitorSerie.println("El AS608 no responde.");
       return;
     }
     tipoMarca = tipo;
     inicioEspera = millis();
-    Serial.printf("Marcación de %s. %s\n", tipoMarca,
+    monitorSerie.printf("Marcación de %s. %s\n", tipoMarca,
                   exigirRetiro ? "Retira el dedo y vuelve a colocarlo." : "Coloca el dedo.");
   }
 
@@ -663,11 +668,11 @@ class RegistroWifi {
     static constexpr uint8_t diasPorMes[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     cantidadDigitosFecha = 0;
     if (mes < 1 || mes > 12 || dia < 1 || dia > diasPorMes[mes - 1] || hora > 23 || minutos > 59) {
-      Serial.println("Fecha u hora inválida. Escribe de nuevo DDMMHHMM para 2026, o pulsa * para cancelar.");
+      monitorSerie.println("Fecha u hora inválida. Escribe de nuevo DDMMHHMM para 2026, o pulsa * para cancelar.");
       return;
     }
     snprintf(fechaHoraManual, sizeof(fechaHoraManual), "2026-%02u-%02uT%02u:%02u:00", mes, dia, hora, minutos);
-    Serial.printf("Fecha de prueba: %02u/%02u/2026 %02u:%02u.\n", dia, mes, hora, minutos);
+    monitorSerie.printf("Fecha de prueba: %02u/%02u/2026 %02u:%02u.\n", dia, mes, hora, minutos);
     const char* tipo = tipoFechaManual;
     tipoFechaManual = nullptr;
     prepararMarca(tipo);
@@ -691,16 +696,16 @@ class RegistroWifi {
         const DeserializationError fallo = deserializeJson(respuesta, http.getString());
         if (fallo) {
           respuesta.clear();
-          Serial.printf("Respuesta de Supabase no legible (HTTP %d): %s.\n", codigo, fallo.c_str());
+          monitorSerie.printf("Respuesta de Supabase no legible (HTTP %d): %s.\n", codigo, fallo.c_str());
         }
       } else {
-        Serial.printf("Error HTTPS %d: %s.\n", codigo, HTTPClient::errorToString(codigo).c_str());
+        monitorSerie.printf("Error HTTPS %d: %s.\n", codigo, HTTPClient::errorToString(codigo).c_str());
         char detalle[160];
-        if (tls.lastError(detalle, sizeof(detalle)) != 0) Serial.printf("TLS: %.159s\n", detalle);
+        if (tls.lastError(detalle, sizeof(detalle)) != 0) monitorSerie.printf("TLS: %.159s\n", detalle);
       }
       http.end();
     } else {
-      Serial.println(WiFi.status() == WL_CONNECTED
+      monitorSerie.println(WiFi.status() == WL_CONNECTED
                      ? "No se pudo inicializar HTTPS para el lector."
                      : "El ESP32 perdió la conexión Wi-Fi antes del envío.");
     }
@@ -710,7 +715,7 @@ class RegistroWifi {
   void prepararConsumo() {
     if (idServicioTeclado <= 0) {
       indicarResultado(false);
-      Serial.println(idServicioTeclado < 0 ? "Pulsa * y escribe de nuevo el ID del servicio."
+      monitorSerie.println(idServicioTeclado < 0 ? "Pulsa * y escribe de nuevo el ID del servicio."
                                            : "Escribe un ID de servicio mayor que cero antes de pulsar #.");
       return;
     }
@@ -725,20 +730,20 @@ class RegistroWifi {
     if (codigo != 200 || respuesta["ok"] != true || !servicio["id"].is<int32_t>() ||
         servicio["id"].as<int32_t>() != idServicioTeclado || !servicio["nombre"].is<const char*>()) {
       indicarResultado(false);
-      Serial.printf("No se pudo seleccionar el servicio %ld (HTTP %d): %s\n",
+      monitorSerie.printf("No se pudo seleccionar el servicio %ld (HTTP %d): %s\n",
                     static_cast<long>(idServicioTeclado), codigo, respuesta["error"] | "Revisa la conexión y la Edge Function.");
-      Serial.println("Pulsa # para reintentar o * para borrar el ID.");
+      monitorSerie.println("Pulsa # para reintentar o * para borrar el ID.");
       return;
     }
     if (!sensor.disponible()) {
       indicarResultado(false);
-      Serial.println("El AS608 no responde. Pulsa # para reintentar.");
+      monitorSerie.println("El AS608 no responde. Pulsa # para reintentar.");
       return;
     }
     servicioSeleccionado = idServicioTeclado;
     idServicioTeclado = 0;
     inicioEspera = millis();
-    Serial.printf("Servicio #%ld: %s. %s\n", static_cast<long>(servicioSeleccionado), servicio["nombre"].as<const char*>(),
+    monitorSerie.printf("Servicio #%ld: %s. %s\n", static_cast<long>(servicioSeleccionado), servicio["nombre"].as<const char*>(),
                   exigirRetiro ? "Retira el dedo y vuelve a colocarlo." : "Coloca el dedo para registrar el consumo.");
   }
 
@@ -758,7 +763,7 @@ class RegistroWifi {
     } else if (strcmp(resultadoMarca, "valida") == 0) {
       mensaje = entrada ? "Entrada correcta" : "Salida correcta";
     }
-    Serial.printf("%s%s. Folio %d.\n", fechaHoraManual[0] ? "Prueba manual: " : "",
+    monitorSerie.printf("%s%s. Folio %d.\n", fechaHoraManual[0] ? "Prueba manual: " : "",
                   mensaje, marca["id"].as<int>());
   }
 
@@ -779,28 +784,28 @@ class RegistroWifi {
         (!consumo || (solicitud["id_servicio"] | 0) == servicioSeleccionado);
     if (envioConfirmado) {
       if (consumo) {
-        Serial.printf("Consumo del servicio #%ld registrado. Folio %d.\n",
+        monitorSerie.printf("Consumo del servicio #%ld registrado. Folio %d.\n",
                       static_cast<long>(servicioSeleccionado), solicitud["id"].as<int>());
       } else {
         mostrarConfirmacionAsistencia(solicitud);
         if (fechaHoraManual[0] == '\0') puerta.abrir();
       }
     } else if (codigo >= 400 && codigo < 500 && codigo != 408 && codigo != 429) {
-      Serial.printf("%s (HTTP %d): %s\n", consumo ? "Consumo rechazado" : "Marcación rechazada",
+      monitorSerie.printf("%s (HTTP %d): %s\n", consumo ? "Consumo rechazado" : "Marcación rechazada",
                     codigo, respuesta["error"] | "Revisa el lector.");
     } else {
       if (codigo > 0) {
-        Serial.printf("%s sin confirmar (HTTP %d): %.180s\n", consumo ? "Consumo" : "Asistencia", codigo,
+        monitorSerie.printf("%s sin confirmar (HTTP %d): %.180s\n", consumo ? "Consumo" : "Asistencia", codigo,
                       respuesta["error"] | "La respuesta no contiene un folio válido para esta solicitud.");
       }
       if (intentosEnvio < MAX_INTENTOS_ENVIO) {
-        Serial.println("Reintentando la misma solicitud.");
+        monitorSerie.println("Reintentando la misma solicitud.");
         return;
       }
-      Serial.printf("%s sin confirmar. Solicitud %s.\n", consumo ? "Consumo" : "Marcación", idEnvio.c_str());
+      monitorSerie.printf("%s sin confirmar. Solicitud %s.\n", consumo ? "Consumo" : "Marcación", idEnvio.c_str());
       if (consumo) {
         indicarResultado(false);
-        Serial.println("Pulsa # para reenviar el mismo consumo o * para salir. Revisa el historial antes de volver a registrarlo.");
+        monitorSerie.println("Pulsa # para reenviar el mismo consumo o * para salir. Revisa el historial antes de volver a registrarlo.");
         return;
       }
     }
@@ -824,13 +829,13 @@ class RegistroWifi {
       const int codigo = consultarLectorSupabase(json, respuesta);
       const JsonArrayConst filas = respuesta["plantillas"];
       if (codigo != 200 || respuesta["ok"] != true || filas.isNull()) {
-        Serial.printf("No se pudieron consultar las huellas en Supabase (HTTP %d): %s\n",
+        monitorSerie.printf("No se pudieron consultar las huellas en Supabase (HTTP %d): %s\n",
                       codigo, respuesta["error"] | "Revisa la conexión y la Edge Function.");
         return false;
       }
       for (JsonVariantConst fila : filas) {
         if (!tiempo(limite)) {
-          Serial.println("Tiempo agotado al comparar las huellas de Supabase.");
+          monitorSerie.println("Tiempo agotado al comparar las huellas de Supabase.");
           return false;
         }
         servidor.handleClient();
@@ -843,20 +848,20 @@ class RegistroWifi {
         if (posicion < 0 || posicion > 65535 || longitudHex % 2 ||
             tamano < 128 || tamano > sizeof(plantilla) ||
             !desdeHex(hex, plantilla, tamano) || !hash(plantilla, tamano, digest)) {
-          Serial.println("Supabase devolvió una plantilla inválida.");
+          monitorSerie.println("Supabase devolvió una plantilla inválida.");
           return false;
         }
         size_t recibido = 0;
         if (!sensor.cargarPlantillaTemporal(plantilla, tamano, recibido) || recibido != tamano ||
             !hash(plantilla, recibido, verificacion) || memcmp(digest, verificacion, sizeof(digest)) != 0) {
-          Serial.println("El AS608 no pudo cargar o verificar la plantilla de Supabase.");
+          monitorSerie.println("El AS608 no pudo cargar o verificar la plantilla de Supabase.");
           return false;
         }
         uint16_t puntaje = 0;
         const uint8_t resultado = sensor.compararPlantillaTemporal(puntaje);
         if (resultado == FINGERPRINT_NOMATCH || resultado == FINGERPRINT_NOTFOUND) continue;
         if (resultado != FINGERPRINT_OK) {
-          Serial.printf("Error al comparar la huella (0x%02X).\n", static_cast<unsigned>(resultado));
+          monitorSerie.printf("Error al comparar la huella (0x%02X).\n", static_cast<unsigned>(resultado));
           return false;
         }
         if (mejor.numero < 0 || puntaje > mejorPuntaje) {
@@ -871,19 +876,19 @@ class RegistroWifi {
       const JsonVariantConst siguiente = respuesta["siguiente"];
       if (siguiente.isNull()) break;
       if (!siguiente.is<int>() || siguiente.as<int>() <= desde || filas.size() == 0) {
-        Serial.println("Supabase devolvió una página de huellas inválida.");
+        monitorSerie.println("Supabase devolvió una página de huellas inválida.");
         return false;
       }
       desde = siguiente.as<int>();
       if (!tiempo(limite)) {
-        Serial.println("Tiempo agotado al consultar las huellas de Supabase.");
+        monitorSerie.println("Tiempo agotado al consultar las huellas de Supabase.");
         return false;
       }
     } while (true);
 
-    if (!hayPlantillas) Serial.println("Supabase no tiene huellas activas asignadas a este lector.");
-    else if (empate) Serial.println("Hay más de una coincidencia con el mismo puntaje. Vuelve a colocar el dedo.");
-    else if (mejor.numero < 0) Serial.println("La huella no coincide con las plantillas de Supabase.");
+    if (!hayPlantillas) monitorSerie.println("Supabase no tiene huellas activas asignadas a este lector.");
+    else if (empate) monitorSerie.println("Hay más de una coincidencia con el mismo puntaje. Vuelve a colocar el dedo.");
+    else if (mejor.numero < 0) monitorSerie.println("La huella no coincide con las plantillas de Supabase.");
     return mejor.numero >= 0 && !empate;
   }
 
@@ -902,7 +907,7 @@ class RegistroWifi {
       indicarResultado(false);
       cancelarCaptura();
       esperandoDedo = false;
-      Serial.println(consumo ? "Tiempo agotado. Escribe de nuevo el ID del servicio y pulsa #."
+      monitorSerie.println(consumo ? "Tiempo agotado. Escribe de nuevo el ID del servicio y pulsa #."
                              : "Tiempo agotado. Selecciona el tipo de marcación para intentarlo de nuevo.");
     }
     if ((!esperandoDedo && !exigirRetiro) || millis() - ultimoSondeo < 150) return;
@@ -914,10 +919,10 @@ class RegistroWifi {
     const uint8_t codigo = imagen == FINGERPRINT_OK ? sensor.prepararComparacion() : imagen;
     if (codigo != FINGERPRINT_OK) {
       indicarResultado(false);
-      Serial.printf("Lectura fallida en el AS608 (0x%02X). Retira el dedo.\n", static_cast<unsigned>(codigo));
+      monitorSerie.printf("Lectura fallida en el AS608 (0x%02X). Retira el dedo.\n", static_cast<unsigned>(codigo));
       return;
     }
-    Serial.println("Consultando y comparando las huellas de Supabase.");
+    monitorSerie.println("Consultando y comparando las huellas de Supabase.");
     Posicion coincidencia;
     const bool encontrada = buscarPlantillaSupabase(coincidencia);
     memset(plantilla, 0, sizeof(plantilla));
@@ -927,7 +932,7 @@ class RegistroWifi {
       mostrarModo();
       return;
     }
-    Serial.printf("Coincidencia con la credencial %d. Guardando %s.\n", coincidencia.numero,
+    monitorSerie.printf("Coincidencia con la credencial %d. Guardando %s.\n", coincidencia.numero,
                   consumo ? "consumo" : "asistencia");
     String huellaHash;
     agregarHex(huellaHash, coincidencia.hash, sizeof(coincidencia.hash));
@@ -955,7 +960,7 @@ class RegistroWifi {
     if (idEnvio.length() != 36 || huellaHash.length() != 64 || datos.overflowed() ||
         serializeJson(datos, cuerpoEnvio) != measureJson(datos)) {
       indicarResultado(false);
-      Serial.println("No se pudo preparar la solicitud.");
+      monitorSerie.println("No se pudo preparar la solicitud.");
       terminarEnvio();
     }
   }
@@ -976,11 +981,11 @@ class RegistroWifi {
     if (idServicioTeclado > (INT32_MAX - digito) / 10) {
       idServicioTeclado = -1;
       indicarResultado(false);
-      Serial.println("ID fuera de rango. Pulsa * para borrarlo.");
+      monitorSerie.println("ID fuera de rango. Pulsa * para borrarlo.");
       return true;
     }
     idServicioTeclado = idServicioTeclado * 10 + digito;
-    Serial.printf("ID de servicio: %ld\n", static_cast<long>(idServicioTeclado));
+    monitorSerie.printf("ID de servicio: %ld\n", static_cast<long>(idServicioTeclado));
     return true;
   }
 
@@ -1040,7 +1045,7 @@ class RegistroWifi {
             prepararMarca(tipo);
           } else {
             tipoFechaManual = tipo;
-            Serial.printf("Prueba de %s. Escribe DDMMHHMM (año 2026). Pulsa * para cancelar.\n", tipo);
+            monitorSerie.printf("Prueba de %s. Escribe DDMMHHMM (año 2026). Pulsa * para cancelar.\n", tipo);
           }
         }
         return;
@@ -1055,7 +1060,7 @@ class RegistroWifi {
     }
     if (nuevoModo == modo) return;
     if (fase != Fase::Libre) {
-      Serial.println("Termina el registro pendiente antes de cambiar de modo.");
+      monitorSerie.println("Termina el registro pendiente antes de cambiar de modo.");
       return;
     }
 
@@ -1400,7 +1405,7 @@ class RegistroWifi {
     uint8_t digest[32];
     if (!tiempo(plazo) || !hash(plantilla, tamano, digest) ||
         !guardarRegistro(REGISTRO_CAPTURA, posicion, digest)) return "captura_fallida";
-    if (!sensor.guardar(posicion)) Serial.println("El sensor no confirmó la escritura. Se verificará la posición.");
+    if (!sensor.guardar(posicion)) monitorSerie.println("El sensor no confirmó la escritura. Se verificará la posición.");
     fase = Fase::Recuperar;
     recuperar();
     return nullptr;
@@ -1413,7 +1418,7 @@ class RegistroWifi {
       memcpy(eliminar.hash, registro.hash, sizeof(eliminar.hash));
     }
     if (eliminar.numero >= 0 && !retirarPosicion(eliminar)) {
-      Serial.println("No se pudo retirar la posición. Se conserva para sincronizar de nuevo.");
+      monitorSerie.println("No se pudo retirar la posición. Se conserva para sincronizar de nuevo.");
       fase = faseAnterior;
       return;
     }
@@ -1423,7 +1428,7 @@ class RegistroWifi {
         return;
       }
     }
-    Serial.println(confirmada ? "Cambio de huella sincronizado con Supabase." : "Solicitud cerrada.");
+    monitorSerie.println(confirmada ? "Cambio de huella sincronizado con Supabase." : "Solicitud cerrada.");
     if (operacion != Operacion::Borrar && registro.version != REGISTRO_BORRADO &&
         (confirmada || !errorCapturaIndicado)) indicarResultado(confirmada);
     registro = RegistroLocal{};
@@ -1451,25 +1456,41 @@ public:
     digitalWrite(PIN_LED_ROJO, LOW);
     if (strlen(CLAVE_LECTOR) != 64 || strspn(CLAVE_LECTOR, "0123456789abcdef") != 64 ||
         strcmp(WIFI_SSID, "NOMBRE_DE_TU_WIFI") == 0 || !strlen(WIFI_SSID)) {
-      Serial.println("Completa el Wi-Fi y CLAVE_LECTOR al inicio del sketch.");
+      monitorSerie.println("Completa el Wi-Fi y CLAVE_LECTOR al inicio del sketch.");
       return;
     }
     if (!hash(String("lector-wifi:v1:orden:") + CLAVE_LECTOR, claveOrden) ||
         !hash(String("lector-wifi:v1:resultado:") + CLAVE_LECTOR, claveResultado) ||
         !hash(String(ID_LECTOR) + "|" + CLAVE_LECTOR, hashLector) ||
         !memoria.begin("reg-wifi", false) || !cargarRegistro()) {
-      Serial.println("No se pudo abrir el registro local. Conserva la posición y la configuración originales.");
+      monitorSerie.println("No se pudo abrir el registro local. Conserva la posición y la configuración originales.");
       return;
     }
 
     sensor.iniciar(PIN_RX_AS608, PIN_TX_AS608, BAUD_AS608);
     delay(1000);
-    Serial.println(sensor.disponible() ? "AS608 conectado." : "AS608 sin respuesta. Revisa UART y alimentación.");
+    monitorSerie.println(sensor.disponible() ? "AS608 conectado." : "AS608 sin respuesta. Revisa UART y alimentación.");
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     configTzTime("UTC0", "pool.ntp.org", "time.nist.gov");
     telemetria.iniciar();
+    uint8_t bytesMonitor[16];
+    esp_fill_random(bytesMonitor, sizeof(bytesMonitor));
+    agregarHex(accesoMonitor, bytesMonitor, sizeof(bytesMonitor));
+    servidor.on("/", HTTP_GET, [this] {
+      servidor.send_P(200, "text/html; charset=utf-8", PAGINA_MONITOR);
+    });
+    servidor.on("/monitor", HTTP_GET, [this] {
+      servidor.sendHeader("Cache-Control", "no-store");
+      if (accesoMonitor.length() != 32 || servidor.header("Authorization") != "Bearer " + accesoMonitor) {
+        servidor.send(403);
+        return;
+      }
+      servidor.sendHeader("X-Modo", String(static_cast<char>(modo)));
+      servidor.sendHeader("X-Nombre-Modo", nombreModo());
+      servidor.send(200, "text/plain; charset=utf-8", monitorSerie.texto());
+    });
     servidor.on("/estado", HTTP_GET, [this] { informar(); });
     servidor.on("/orden", HTTP_POST, [this] { recibirOrden(); });
     servidor.on("/orden", HTTP_OPTIONS, [this] {
@@ -1483,14 +1504,14 @@ public:
     servidor.onNotFound([this] { fallarHttp(404, "Ruta desconocida."); });
     servidor.begin();
     listo = true;
-    Serial.println("Esperando conexión Wi-Fi.");
+    monitorSerie.println("Esperando conexión Wi-Fi.");
     for (uint8_t pin : FILAS_TECLADO) pinMode(pin, INPUT);
     for (uint8_t pin : COLUMNAS_TECLADO) pinMode(pin, INPUT_PULLUP);
     pinMode(PIN_RGB_ROJO, OUTPUT);
     pinMode(PIN_RGB_VERDE, OUTPUT);
     pinMode(PIN_RGB_AZUL, OUTPUT);
     indicarModo();
-    Serial.println("Teclado: A = registrar huella, B = registrar asistencia, C = servicios");
+    monitorSerie.println("Teclado: A = registrar huella, B = registrar asistencia, C = servicios");
     mostrarModo();
   }
 
@@ -1510,8 +1531,10 @@ public:
     if (wifiConectado) {
       if (!ipMostrada) {
         ipMostrada = true;
-        Serial.print("IP del lector: ");
-        Serial.println(WiFi.localIP());
+        monitorSerie.print("IP del lector: ");
+        monitorSerie.println(WiFi.localIP());
+        // El enlace de acceso solo se entrega por USB.
+        Serial.printf("Monitor web: http://%s/#%s\n", WiFi.localIP().toString().c_str(), accesoMonitor.c_str());
       }
       servidor.handleClient();
     } else {
@@ -1519,7 +1542,7 @@ public:
     }
     if (fase == Fase::Programada) {
       fase = Fase::Capturando;
-      Serial.println("Solicitud recibida.");
+      monitorSerie.println("Solicitud recibida.");
       if (const char* motivo = capturar()) {
         if (operacion != Operacion::Borrar) {
           indicarResultado(false);

@@ -66,6 +66,12 @@ npx expo run:android --device
 
 El APK incluye el código de la aplicación y usa la firma de prueba que trae la plantilla local de Expo. [Compilar variantes de Android con Expo](https://docs.expo.dev/more/expo-cli/#compiling-android)
 
+## Monitor del lector desde la PC
+
+Sube el sketch actualizado de la carpeta `esp32/RegistroHuellasWifi` con sus archivos `.h` y tu configuración habitual. Abre el monitor serie de Arduino a **115200 baudios**. Cuando se conecte al Wi-Fi, copia el enlace completo que aparece junto a **Monitor web** y ábrelo en el navegador de una PC conectada a la misma red local. Si el lector ya arrancó y perdiste el enlace, puedes pulsar **EN/RESET** cuando esté libre para que vuelva a imprimirlo.
+
+La página muestra el modo del teclado y los mensajes recientes del sketch, incluidos los anteriores a la apertura de la página. Conserva hasta 4 KiB en la memoria del ESP32 y se actualiza aproximadamente cada segundo y medio mientras el lector responde. Tras reiniciar la placa, usa el nuevo enlace del monitor serie.
+
 ## Compilar y ejecutar el lector ESP32
 
 1. Instala Arduino IDE y el paquete de placas **esp32** de Espressif. En el gestor de bibliotecas instala **Adafruit Fingerprint Sensor Library**, **ArduinoJson** versión 7 y **ESP32Servo**. [Instalación del paquete ESP32](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
